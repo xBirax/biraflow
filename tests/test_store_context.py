@@ -106,6 +106,19 @@ def test_dictionary_that_is_not_an_object_loads_empty(tmp_path):
     assert d.replacements == [] and d.snippets == []
 
 
+def test_dictionary_wrong_shapes_load_empty_and_do_not_replace_backup(tmp_path):
+    from biraflow.store import backup_dictionary_path
+
+    path = tmp_path / "dictionary.json"
+    Dictionary([Replacement("ese", "esse")], []).save(path)
+    Dictionary([Replacement("ese", "esse")], []).save(path)     # now .bak holds a good dictionary
+    path.write_text('{"replacements": 5, "snippets": "x"}', encoding="utf-8")
+    assert Dictionary.load(path) == Dictionary([], [])      # not a crash
+    Dictionary([Replacement("github", "GitHub")], []).save(path)
+    assert [(r.heard, r.write) for r in Dictionary.load(backup_dictionary_path(path)).replacements] == [
+        ("ese", "esse")]
+
+
 def test_dictionary_save_keeps_a_backup_and_ignores_a_corrupt_current_file(tmp_path):
     from biraflow.store import backup_dictionary_path
 

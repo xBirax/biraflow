@@ -67,6 +67,14 @@ def _read_json(path: Path, default):
 
 # --- dictionary ---------------------------------------------------------------------
 
+def _valid_dictionary_data(data) -> bool:
+    return (isinstance(data, dict)
+            and isinstance(data.get("replacements", []), list)
+            and isinstance(data.get("snippets", []), list)
+            and all(isinstance(r, dict) for r in data.get("replacements", []))
+            and all(isinstance(s, dict) for s in data.get("snippets", [])))
+
+
 @dataclass
 class Dictionary:
     replacements: list[Replacement]
@@ -77,10 +85,11 @@ class Dictionary:
         data = _read_json(path, {})
         if not isinstance(data, dict):   # a hand-edited file that is a list: no rules, not a crash
             data = {}
+        raw_reps, raw_snips = data.get("replacements"), data.get("snippets")
         reps = [Replacement(str(r.get("heard", "")), str(r.get("write", "")))
-                for r in data.get("replacements", []) if isinstance(r, dict)]
+                for r in (raw_reps if isinstance(raw_reps, list) else []) if isinstance(r, dict)]
         snips = [Snippet(str(s.get("trigger", "")), str(s.get("text", "")))
-                 for s in data.get("snippets", []) if isinstance(s, dict)]
+                 for s in (raw_snips if isinstance(raw_snips, list) else []) if isinstance(s, dict)]
         return cls([r for r in reps if r.heard.strip()], [s for s in snips if s.trigger.strip()])
 
     def save(self, path: Path) -> None:
@@ -90,7 +99,7 @@ class Dictionary:
             # keep the last dictionary that parsed cleanly, to recover from a bad edit
             try:
                 old = path.read_text(encoding="utf-8")
-                if isinstance(json.loads(old), dict):
+                if _valid_dictionary_data(json.loads(old)):
                     _write_text(backup_dictionary_path(path), old)
             except (OSError, ValueError):
                 pass

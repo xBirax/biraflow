@@ -160,6 +160,7 @@ def test_dictionary_export_and_import(ui, tmp_path, monkeypatch):
 
     w, app, paths, _ = ui
     _apply_to_disk(app, paths)
+    paths.env.write_text("GROQ_API_KEY=segredo\n", encoding="utf-8")
     w.dictionary.add_replacements([Replacement("github", "GitHub")])
     out = tmp_path / "dic.json"
     monkeypatch.setattr(filedialog, "asksaveasfilename", lambda **k: str(out))
@@ -169,7 +170,7 @@ def test_dictionary_export_and_import(ui, tmp_path, monkeypatch):
     assert data["version"] == 1 and data["app_version"]
     assert data["replacements"] == [{"heard": "github", "write": "GitHub"}]
     assert data["settings"]["hotkey"]["keys"]
-    assert "GROQ_API_KEY" not in text                 # API keys never go in the backup
+    assert "GROQ_API_KEY" not in text and "segredo" not in text   # API keys never go in the backup
     # an old export (no version/settings) still imports, merging by default
     data.pop("version")
     data.pop("settings")
@@ -178,7 +179,9 @@ def test_dictionary_export_and_import(ui, tmp_path, monkeypatch):
     data["vocabulary"] = ["Kayth"]
     out.write_text(json.dumps(data), encoding="utf-8")
     monkeypatch.setattr(filedialog, "askopenfilename", lambda **k: str(out))
-    monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: False)   # merge; keep settings
+    no = lambda *a, **k: False                  # merge; keep settings
+    monkeypatch.setattr(messagebox, "askyesno", no)
+    monkeypatch.setattr(messagebox, "askyesnocancel", no)
     w._dict_import()
     assert [(r.heard, r.write) for r in w.dictionary.replacements] == [("github", "GitHub"), ("ese", "esse")]
     assert w.dictionary.snippets[0].trigger == "assinatura"
@@ -187,6 +190,45 @@ def test_dictionary_export_and_import(ui, tmp_path, monkeypatch):
     assert [(r.heard, r.write) for r in Dictionary.load(paths.dictionary).replacements] == [
         ("github", "GitHub"), ("ese", "esse")]
     assert "Kayth" in config.load_settings(paths)[0].transcription.vocabulary
+
+
+def test_import_merge_keeps_learning_done_while_window_was_open(ui, tmp_path, monkeypatch):
+    from tkinter import filedialog, messagebox
+
+    w, app, paths, _ = ui
+    _apply_to_disk(app, paths)
+    w._dictionary_at_open = {}
+    Dictionary([Replacement("cloud", "Claude")], []).save(paths.dictionary)   # learned meanwhile
+    out = tmp_path / "backup.json"
+    out.write_text(json.dumps({"version": 1, "replacements": [{"heard": "ese", "write": "esse"}]}),
+                   encoding="utf-8")
+    monkeypatch.setattr(filedialog, "askopenfilename", lambda **k: str(out))
+    no = lambda *a, **k: False
+    monkeypatch.setattr(messagebox, "askyesno", no)
+    monkeypatch.setattr(messagebox, "askyesnocancel", no)
+    w._dict_import()
+    assert {(r.heard, r.write) for r in w.dictionary.replacements} == {
+        ("cloud", "Claude"), ("ese", "esse")}
+    assert {(r.heard, r.write) for r in Dictionary.load(paths.dictionary).replacements} == {
+        ("cloud", "Claude"), ("ese", "esse")}
+
+
+def test_canceling_import_dialogs_changes_nothing(ui, tmp_path, monkeypatch):
+    from tkinter import filedialog, messagebox
+
+    w, app, paths, _ = ui
+    _apply_to_disk(app, paths)
+    w.dictionary.add_replacements([Replacement("antigo", "velho")])
+    out = tmp_path / "backup.json"
+    out.write_text(json.dumps({"version": 1, "replacements": [{"heard": "novo", "write": "novo"}]}),
+                   encoding="utf-8")
+    monkeypatch.setattr(filedialog, "askopenfilename", lambda **k: str(out))
+    cancel = lambda *a, **k: None                # X / Esc on the dialog
+    monkeypatch.setattr(messagebox, "askyesno", cancel)
+    monkeypatch.setattr(messagebox, "askyesnocancel", cancel)
+    w._dict_import()
+    assert [(r.heard, r.write) for r in w.dictionary.replacements] == [("antigo", "velho")]
+    assert not paths.dictionary.exists()
 
 
 def test_backup_import_can_replace_dictionary_and_restore_settings(ui, tmp_path, monkeypatch):
@@ -200,12 +242,14 @@ def test_backup_import_can_replace_dictionary_and_restore_settings(ui, tmp_path,
     backup.ui.sounds = not w.s.ui.sounds
     data = {"version": 1, "settings": __import__("dataclasses").asdict(backup),
             "vocabulary": ["Kayth"],
-            "replacements": [{"heard": "kate", "write": "Kayth"}, {"heard": None, "write": "x"}],
+            "replacements": [{"heard": "kate", "write": "Kayth"}],
             "snippets": []}
     out = tmp_path / "backup.json"
     out.write_text(json.dumps(data), encoding="utf-8")
     monkeypatch.setattr(filedialog, "askopenfilename", lambda **k: str(out))
-    monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: True)     # replace; restore settings
+    yes = lambda *a, **k: True                   # replace; restore settings
+    monkeypatch.setattr(messagebox, "askyesno", yes)
+    monkeypatch.setattr(messagebox, "askyesnocancel", yes)
     w._dict_import()
     assert [(r.heard, r.write) for r in w.dictionary.replacements] == [("kate", "Kayth")]
     assert w.dictionary.snippets == []
@@ -236,23 +280,33 @@ def test_dictionary_restore_from_automatic_backup(ui, monkeypatch):
     assert "restaurado" in w.l_backup.cget("text")
 
 
-def test_import_rejects_invalid_backup(ui, tmp_path, monkeypatch):
-    from tkinter import filedialog
+@pytest.mark.parametrize("payload", [
+    {"version": 1, "replacements": "nao-e-lista"},
+    {"version": 1},                                          # nothing recognized: no wipe
+    {"version": True, "replacements": []},                   # bool is not a version
+    {"version": 1, "replacements": [{"heard": None, "write": "x"}]},
+    [1, 2, 3],
+])
+def test_import_rejects_invalid_backup(ui, tmp_path, monkeypatch, payload):
+    from tkinter import filedialog, messagebox
 
     w, *_ = ui
     out = tmp_path / "ruim.json"
-    out.write_text(json.dumps({"version": 1, "replacements": "nao-e-lista"}), encoding="utf-8")
+    out.write_text(json.dumps(payload), encoding="utf-8")
     monkeypatch.setattr(filedialog, "askopenfilename", lambda **k: str(out))
+    no = lambda *a, **k: False
+    monkeypatch.setattr(messagebox, "askyesno", no)
+    monkeypatch.setattr(messagebox, "askyesnocancel", no)
     w._dict_import()
     assert "inv" in w.l_backup.cget("text").lower()
     assert w.dictionary.replacements == []
 
 
-def test_saving_settings_keeps_learning_done_while_window_was_open(ui):
+def test_saving_settings_keeps_learning_and_unlearning_done_while_window_was_open(ui):
     w, app, paths, _ = ui
-    # at open: github -> GitHub
-    w.dictionary.replacements = [Replacement("github", "GitHub")]
-    w._dictionary_at_open = {"github": "GitHub"}
+    # at open: github -> GitHub and cloud -> Claude
+    w.dictionary.replacements = [Replacement("github", "GitHub"), Replacement("cloud", "Claude")]
+    w._dictionary_at_open = {"github": "GitHub", "cloud": "Claude"}
     # meanwhile the controller learned a new rule, corrected github and undid "cloud"
     Dictionary([Replacement("github", "GitHub.com"), Replacement("ese", "esse")], []).save(paths.dictionary)
     # and the user added a rule in the open window
@@ -265,9 +319,13 @@ def test_saving_settings_keeps_learning_done_while_window_was_open(ui):
 
 def test_alt_hotkey_shows_a_conflict_warning(ui, monkeypatch):
     w, app, paths, _ = ui
+    assert "Alt+Tab" not in w.f_command.status.cget("text")   # default command/paste fields stay quiet
+    assert "Alt+Tab" not in w.f_paste.status.cget("text")
     w.f_hotkey.var.set("alt")
     assert "Alt" in " ".join(c.cget("text") for c in w.f_hotkey.keycap.winfo_children())
     assert "Alt+Tab" in w.f_hotkey.status.cget("text")
+    w.f_hotkey.var.set("ralt")
+    assert "AltGr" in w.f_hotkey.status.cget("text")
     w.f_hotkey.var.set("f9")
     assert "Alt+Tab" not in w.f_hotkey.status.cget("text")
 

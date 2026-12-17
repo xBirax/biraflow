@@ -441,10 +441,20 @@ def test_mask_key_is_sent_from_the_hook_and_skipped_for_ignored_apps(tmp_path, m
         assert sent == [1] and c.events.get_nowait()[0] == "press"
         c._key_event("release", 2.0)
         assert sent == [1] and c.events.get_nowait()[0] == "release"
+        for kind in ("command", "paste_last"):
+            sent.clear()
+            c._key_event(kind, 2.5)
+            assert sent == [1] and c.events.get_nowait()[0] == kind
         settings.hotkey.ignore_apps = ["whatsapp.exe"]
         sent.clear()
         c._key_event("press", 3.0)
         assert sent == [] and c.events.get_nowait()[0] == "press"
+        # an error in the mask never drops the press event (nor leaves the controller waiting)
+        monkeypatch.setattr(inserter, "tap_mask_key", lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+        settings.hotkey.ignore_apps = []
+        with pytest.raises(RuntimeError):
+            c._key_event("press", 4.0)
+        assert c.events.get_nowait()[0] == "press"
     finally:
         c.recorder.close()
         c.sounds.close() if hasattr(c.sounds, "close") else None

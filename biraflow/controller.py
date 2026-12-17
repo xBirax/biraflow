@@ -227,11 +227,13 @@ class Controller:
         self.events.put((kind, payload))
 
     def _key_event(self, kind: str, t: float) -> None:
-        # Send the mask right here (hook thread), before the modifier is released:
-        # queued, a quick Alt tap could open the menu bar before the controller reacts.
-        if kind in ("press", "command", "paste_last") and self._needs_mask() and not self._ignored_app():
-            inserter.tap_mask_key()
-        self.events.put((kind, t))
+        try:
+            # Send the mask right here (hook thread), before the modifier is released:
+            # queued, a quick Alt tap could open the menu bar before the controller reacts.
+            if kind in ("press", "command", "paste_last") and self._needs_mask() and not self._ignored_app():
+                inserter.tap_mask_key()
+        finally:
+            self.events.put((kind, t))   # never lose the event, even if the mask call fails
 
     # --- main loop ----------------------------------------------------------------
 
