@@ -187,19 +187,25 @@ Também dá para editar `keys` em `settings.toml` (botão **Abrir arquivo avanç
 
 ```toml
 [hotkey]
-keys = "ctrl+win"      # também: "rctrl", "ralt", "f9", "capslock", "ctrl+alt+space", "vkE9"
+keys = "ctrl+win"      # também: "rctrl", "alt", "lalt", "ralt", "f9", "capslock", "ctrl+alt+space", "vkE9"
 ```
 
 - **A tecla Fn não serve.** Na maioria dos notebooks ela é tratada pelo próprio teclado e nunca
   chega ao Windows, então nenhum programa consegue lê-la. Boas alternativas: **Ctrl+Win**
-  (igual ao Wispr Flow), **Ctrl direito** (`rctrl`, fácil de tocar duas vezes), **Alt direito**
-  (`ralt`), **CapsLock** ou **F9**. Alguns notebooks (Lenovo, por exemplo) permitem trocar Fn e
+  (igual ao Wispr Flow), **Ctrl direito** (`rctrl`, fácil de tocar duas vezes), **Alt esquerdo**
+  (`lalt`), **CapsLock** ou **F9**. Alguns notebooks (Lenovo, por exemplo) permitem trocar Fn e
   Ctrl na BIOS ou no utilitário do fabricante.
+- **Alt como atalho:** `alt` (qualquer lado), `lalt` (Alt esquerdo) ou `ralt` (Alt direito)
+  funciona como qualquer outro: segurar para falar, tocar para cancelar e tocar duas vezes para
+  o modo mãos livres. Em teclado ABNT2 o Alt direito costuma ser AltGr (Ctrl+Alt) e digita
+  acentos: se você usa acentos, prefira `lalt`. Combinações do Windows (Alt+Tab, Alt+F4) iniciam
+  o ditado por um instante até a outra tecla cancelá-lo; a janela avisa ao escolher.
 - Com `suppress_keys = true`, teclas comuns do atalho (CapsLock, F9, Espaço…) não chegam ao app:
   o CapsLock não alterna, por exemplo. Modificadores (Ctrl, Shift, Alt, Win) e o Esc nunca são
   bloqueados.
 - Atalhos com Win ou Alt não abrem o Menu Iniciar nem a barra de menus ao soltar: o Bira Flow
-  envia uma tecla "máscara" inofensiva (vkE8), a mesma técnica do AutoHotkey.
+  envia uma tecla "máscara" inofensiva (vkE8) já ao pressionar o atalho, antes de soltar a tecla,
+  a mesma técnica do AutoHotkey.
 - Teclas remapeadas pelo AutoHotkey ou por outro programa também funcionam como atalho.
 
 ## Ativação por voz ("Ei Bira")
@@ -459,8 +465,12 @@ não tem essas permissões**: o hook de teclado global (`WH_KEYBOARD_LL`) e a si
 - **Histórico**: `%APPDATA%\BiraFlow\history.json` (só local). As estatísticas guardam apenas
   contadores (palavras e segundos), nunca texto. A busca procura no texto e no nome do app;
   duplo clique corrige; **Exportar…** salva tudo em `.txt` ou `.csv` (planilha).
-- **Cópia de segurança do dicionário**: Dicionário → **Exportar…/Importar…** leva palavras,
-  correções e snippets (JSON) para outro computador; importar mescla com o que já existe.
+- **Cópia de segurança (dicionário + configurações)**: Dicionário → **Exportar…/Importar…**
+  leva palavras, correções, snippets e preferências (JSON com versão; as chaves de API do `.env`
+  nunca entram) para outro computador. Ao importar, escolha substituir ou mesclar o dicionário e
+  se as configurações do backup devem ser restauradas (as atuais viram `settings.toml.bak`); as
+  duas opções salvam na hora. A cada gravação o `dictionary.json` guarda a última versão boa em
+  `dictionary.json.bak`; **Restaurar backup** traz de volta.
 - **Snippets com campos**: `{data}`, `{data_extenso}`, `{hora}`, `{dia_semana}`, `{amanha}` e
   `{area_de_transferencia}` (o texto que você tinha copiado).
 

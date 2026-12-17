@@ -27,11 +27,10 @@ def file_lock(path: Path) -> threading.RLock:
         return _file_locks.setdefault(str(path).lower(), threading.RLock())
 
 
-def _write_json(path: Path, data) -> None:
+def _write_text(path: Path, text: str) -> None:
     import tempfile
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(data, ensure_ascii=False, indent=1)
     with file_lock(path):
         fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
         try:
@@ -48,6 +47,14 @@ def _write_json(path: Path, data) -> None:
         finally:
             if os.path.exists(tmp):
                 os.unlink(tmp)
+
+
+def _write_json(path: Path, data) -> None:
+    _write_text(path, json.dumps(data, ensure_ascii=False, indent=1))
+
+
+def backup_dictionary_path(path: Path) -> Path:
+    return path.with_name(path.name + ".bak")
 
 
 def _read_json(path: Path, default):
@@ -77,8 +84,17 @@ class Dictionary:
         return cls([r for r in reps if r.heard.strip()], [s for s in snips if s.trigger.strip()])
 
     def save(self, path: Path) -> None:
-        _write_json(path, {"replacements": [asdict(r) for r in self.replacements],
-                           "snippets": [asdict(s) for s in self.snippets]})
+        data = {"replacements": [asdict(r) for r in self.replacements],
+                "snippets": [asdict(s) for s in self.snippets]}
+        with file_lock(path):
+            # keep the last dictionary that parsed cleanly, to recover from a bad edit
+            try:
+                old = path.read_text(encoding="utf-8")
+                if isinstance(json.loads(old), dict):
+                    _write_text(backup_dictionary_path(path), old)
+            except (OSError, ValueError):
+                pass
+            _write_json(path, data)
 
     @classmethod
     def learn(cls, path: Path, rules: list[Replacement]) -> list[Replacement]:

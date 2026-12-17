@@ -48,6 +48,15 @@ def test_replacements_case_and_sentence_start():
     assert tp.apply_replacements("essencial", rules) == "essencial"           # whole words only
 
 
+def test_replacements_do_not_cascade_and_keep_brand_casing():
+    # one pass: the output of a rule is never matched by another rule
+    assert tp.apply_replacements("a b", [Replacement("a", "b"), Replacement("b", "c")]) == "B c"
+    assert tp.apply_replacements("veja a b", [Replacement("a", "b"), Replacement("b", "c")]) == "veja b c"
+    # a lowercase write gets a capital at sentence start; a brand like iPhone keeps its casing
+    rules = [Replacement("iphone", "iPhone"), Replacement("ese", "esse")]
+    assert tp.apply_replacements("iphone novo. ese aqui", rules) == "iPhone novo. Esse aqui"
+
+
 def test_style_tweaks():
     assert tp.style_tweaks("Tô chegando.", "very_casual") == "tô chegando"
     assert tp.style_tweaks("git status.", "technical") == "git status"

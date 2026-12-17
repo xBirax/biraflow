@@ -227,6 +227,10 @@ class Controller:
         self.events.put((kind, payload))
 
     def _key_event(self, kind: str, t: float) -> None:
+        # Send the mask right here (hook thread), before the modifier is released:
+        # queued, a quick Alt tap could open the menu bar before the controller reacts.
+        if kind in ("press", "command", "paste_last") and self._needs_mask() and not self._ignored_app():
+            inserter.tap_mask_key()
         self.events.put((kind, t))
 
     # --- main loop ----------------------------------------------------------------
@@ -333,8 +337,6 @@ class Controller:
 
     def _handle(self, kind: str, payload) -> None:
         m = self.machine
-        if kind in ("press", "command", "paste_last") and self._needs_mask():
-            inserter.tap_mask_key()  # keep Win/Alt from opening the Start menu / menu bar
         if kind in ("press", "command") and not m.recording and self._ignored_app():
             log.info("hotkey ignored: %s is in ignore_apps", appcontext.foreground().exe)
             return
@@ -950,7 +952,6 @@ class Controller:
             if r.heard.lower() != r.write.lower() and spell.is_real_word(r.heard, lang) is True:
                 ordinary = r.write.islower() and spell.is_real_word(r.write, lang) is True
                 if ordinary or difflib.SequenceMatcher(None, r.heard.lower(), r.write.lower()).ratio() < 0.6:
-                    log.info("not learned: \"%s\" -> \"%s\" (an edit of what was said)", r.heard, r.write)
                     continue
             kept.append(r)
         return kept

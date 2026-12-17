@@ -333,6 +333,9 @@ def test_extra_hotkey_validation():
     assert ctl.extra_hotkey_problem("paste_last", ph("shift+alt+z"), main) is None
     assert ctl.extra_hotkey_problem("paste_last", ph("ctrl+win+v"), main)      # would start dictation
     assert ctl.extra_hotkey_problem("paste_last", ph("ctrl"), main)            # inside the main chord
+    alt = ph("alt")
+    assert ctl.extra_hotkey_problem("command", ph("lalt+ctrl"), alt) is None   # lalt satisfies "alt"
+    assert ctl.extra_hotkey_problem("command", ph("ctrl+space"), alt)          # does not contain alt
     s = Settings()
     s.hotkey.keys = "rctrl"                    # default command (ctrl+win+alt) no longer fits
     errors = []
@@ -419,6 +422,44 @@ def test_ignored_app_does_not_start_recording(rig):
     time.sleep(0.3)
     assert c.recorder.started == 0
     c.settings.hotkey.ignore_apps = []
+
+
+def test_mask_key_is_sent_from_the_hook_and_skipped_for_ignored_apps(tmp_path, monkeypatch):
+    from biraflow import appcontext, inserter
+
+    paths = Paths(tmp_path, tmp_path)
+    paths.ensure()
+    settings = Settings()
+    settings.hotkey.keys = "alt"
+    settings.hotkey.ignore_apps = []
+    sent = []
+    monkeypatch.setattr(inserter, "tap_mask_key", lambda: sent.append(1))
+    monkeypatch.setattr(ctl.appcontext, "foreground", lambda: ctl.AppContext("whatsapp.exe", "WhatsApp"))
+    c = ctl.Controller(paths, settings, FakeUi())
+    try:
+        c._key_event("press", 1.0)
+        assert sent == [1] and c.events.get_nowait()[0] == "press"
+        c._key_event("release", 2.0)
+        assert sent == [1] and c.events.get_nowait()[0] == "release"
+        settings.hotkey.ignore_apps = ["whatsapp.exe"]
+        sent.clear()
+        c._key_event("press", 3.0)
+        assert sent == [] and c.events.get_nowait()[0] == "press"
+    finally:
+        c.recorder.close()
+        c.sounds.close() if hasattr(c.sounds, "close") else None
+
+
+def test_typo_filter_does_not_log_user_words(rig, monkeypatch, caplog):
+    import logging
+
+    from biraflow import spell
+
+    c, *_ = rig
+    monkeypatch.setattr(spell, "is_real_word", lambda w, lang="": True)
+    with caplog.at_level(logging.INFO):
+        c._typo_fixes([Replacement("casa", "caso")])
+    assert not any("casa" in rec.getMessage() or "caso" in rec.getMessage() for rec in caplog.records)
 
 
 def test_failed_transcription_keeps_audio_for_retry(rig):

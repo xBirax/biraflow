@@ -429,8 +429,11 @@ work without special authorisation. What does have to be checked:
 - **History**: `%APPDATA%\BiraFlow\history.json` (local only). The statistics keep counters
   (words and seconds), never text. The search looks in the text and in the app name; double
   click corrects; **Export…** saves everything as `.txt` or `.csv` (spreadsheet).
-- **Dictionary backup**: Dictionary → **Export…/Import…** takes the words, corrections and
-  snippets (JSON) to another computer; importing merges them with what is already there.
+- **Dictionary + settings backup**: Dictionary → **Export…/Import…** takes words, corrections,
+  snippets and preferences (JSON; API keys from `.env` never included) to another computer.
+  Import lets you replace or merge the dictionary and restore the settings (the current ones go
+  to `settings.toml.bak`); both save immediately. Every save keeps the last good dictionary in
+  `dictionary.json.bak`; **Restore backup** brings it back.
 - **Snippets with fields**: `{data}`, `{data_extenso}`, `{hora}`, `{dia_semana}`, `{amanha}` and
   `{area_de_transferencia}` (the text you had copied).
 

@@ -18,10 +18,29 @@ def test_parse_names():
     assert not parse_hotkey("rctrl").needs_mask
 
 
-@pytest.mark.parametrize("spec", ["fn", "esc", "", "ctrl+", "ctrl+ctrl", "hyper", "f25"])
+@pytest.mark.parametrize("spec", ["fn", "esc", "", "ctrl+", "ctrl+ctrl", "hyper", "f25", "vkE8"])
 def test_parse_rejects(spec):
     with pytest.raises(HotkeyError):
         parse_hotkey(spec)
+
+
+def test_bare_alt_and_side_alt_work_as_hotkey():
+    from biraflow.hotkey import ChordTracker, chord_spec, display_hotkey, hotkey_warning
+
+    alt = parse_hotkey("alt")
+    assert alt.needs_mask and alt.suppressible == frozenset()
+    assert parse_hotkey("lalt").needs_mask and parse_hotkey("ralt").needs_mask
+    assert chord_spec([0xA4]) == "lalt" and chord_spec([0xA5]) == "ralt"
+    assert display_hotkey("lalt") == "Alt esquerdo"
+    assert display_hotkey("ralt") == "Alt direito (AltGr)"
+    events = []
+    tr = ChordTracker(alt, lambda kind, t: events.append(kind), True, Clock())
+    assert tr.handle(0xA4, True) is False     # modifiers are never swallowed
+    tr.handle(0xA4, False)
+    assert events == ["press", "release"]
+    assert "Alt+Tab" in hotkey_warning("alt")
+    assert "AltGr" in hotkey_warning("ralt")
+    assert hotkey_warning("f9") == ""
 
 
 def test_injection_vks_puts_modifiers_first():

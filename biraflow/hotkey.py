@@ -67,8 +67,9 @@ class Hotkey:
         return bool(self.vks & _MASK_NEEDED)
 
     def contains(self, other: "Hotkey") -> bool:
-        """Every key of `other` is also part of this chord (ctrl+win+alt contains ctrl+win)."""
-        return all(part in self.parts for part in other.parts)
+        """Every key of `other` is also part of this chord (ctrl+win+alt contains ctrl+win,
+        and lalt+ctrl contains the generic alt)."""
+        return all(any(part <= op for part in self.parts) for op in other.parts)
 
     def is_active(self, down: set[int] | frozenset[int]) -> bool:
         return all(part & down for part in self.parts)
@@ -90,6 +91,8 @@ def _parse_key(name: str) -> tuple[int, ...]:
         )
     if key in ("esc", "escape"):
         raise HotkeyError("Esc é reservado para cancelar; escolha outra tecla.")
+    if re.fullmatch(r"vk(?:0x)?e8", key):
+        raise HotkeyError("vkE8 é a tecla-máscara interna do Bira Flow; escolha outra tecla.")
     if key in _NAMED:
         return _NAMED[key]
     if m := re.fullmatch(r"f(\d{1,2})", key):
@@ -290,6 +293,22 @@ def display_hotkey(spec: str) -> str:
         key = re.sub(r"[\s_\-]", "", raw.lower())
         parts.append(_DISPLAY.get(key, key.upper() if len(key) <= 3 else key.capitalize()))
     return " + ".join(parts)
+
+
+def hotkey_warning(spec: str) -> str:
+    """A non-blocking warning for a valid hotkey with a known conflict ("" when none)."""
+    try:
+        hk = parse_hotkey(spec)
+    except HotkeyError:
+        return ""
+    vks = hk.vks
+    if 0xA4 not in vks and 0xA5 in vks:   # only the right Alt, which is AltGr on ABNT2
+        return ("O Alt direito costuma ser AltGr (Ctrl+Alt) em teclados ABNT2; "
+                "se você digita acentos, use o Alt esquerdo.")
+    if vks & {0xA4, 0xA5}:
+        return ("Alt também abre menus e atalhos do Windows (Alt+Tab, Alt+F4): "
+                "o ditado começa e a outra tecla cancela.")
+    return ""
 
 
 class ChordCapture:

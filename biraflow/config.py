@@ -521,6 +521,33 @@ def parse_settings(text: str) -> tuple[Settings, list[str]]:
     return settings, errors
 
 
+def settings_from_dict(data: dict) -> tuple[Settings, list[str]]:
+    """Parse a settings dict (the 'settings' section of a backup) through the same
+    validation as settings.toml; bad values keep their default and are reported."""
+    if not isinstance(data, dict):
+        return Settings(), ["Configurações inválidas no backup."]
+    lines, extra = [], []
+    for name, raw in data.items():
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_]\w*", name) or not isinstance(raw, dict):
+            extra.append(f"Seção inválida no backup: {name!r}")
+            continue
+        lines.append(f"[{name}]")
+        for key, value in raw.items():
+            if not isinstance(key, str) or not re.fullmatch(r"\w+", key):
+                extra.append(f"Opção inválida no backup: [{name}] {key!r}")
+                continue
+            if isinstance(value, list):
+                if not all(isinstance(v, (str, int, float, bool)) for v in value):
+                    extra.append(f"[{name}] {key}: valor inválido")
+                    continue
+            elif not isinstance(value, (str, int, float, bool)):
+                extra.append(f"[{name}] {key}: valor inválido")
+                continue
+            lines.append(f"{key} = {_toml_value(value)}")
+    settings, errors = parse_settings("\n".join(lines) + "\n")
+    return settings, extra + errors
+
+
 def _toml_value(value) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"

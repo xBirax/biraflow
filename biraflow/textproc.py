@@ -442,22 +442,23 @@ class Replacement:
 
 
 def apply_replacements(text: str, rules: list[Replacement]) -> str:
-    """Whole-word, case-insensitive match; the saved spelling is kept, except that a
-    lowercase replacement at the start of a sentence gets a capital letter."""
-    for rule in sorted(rules, key=lambda r: len(r.heard), reverse=True):
-        if not rule.heard.strip():
-            continue
-        rx = _phrase_re(rule.heard)
+    """Whole-word, case-insensitive match in a single pass (the output of one rule is
+    never matched by another); the saved spelling is kept, except that an all-lowercase
+    replacement at the start of a sentence gets a capital letter."""
+    active = sorted((r for r in rules if r.heard.strip()), key=lambda r: len(r.heard), reverse=True)
+    if not active:
+        return text
+    pattern = "|".join(f"(?P<r{i}>{_phrase_re(r.heard).pattern})" for i, r in enumerate(active))
+    rx = re.compile(pattern, re.IGNORECASE)
 
-        def sub(m: re.Match, write=rule.write) -> str:
-            before = text_ref[0][: m.start()].rstrip(" \t“\"(")
-            if write[:1].islower() and (not before or before[-1] in ".!?\n"):
-                return write[:1].upper() + write[1:]
-            return write
+    def sub(m: re.Match) -> str:
+        write = active[int(m.lastgroup[1:])].write
+        before = text[: m.start()].rstrip(" \t“\"(")
+        if write.islower() and (not before or before[-1] in ".!?\n"):
+            return write[:1].upper() + write[1:]
+        return write
 
-        text_ref = [text]
-        text = rx.sub(sub, text)
-    return text
+    return rx.sub(sub, text)
 
 
 # --- styles: local tweaks that also work without an LLM ---------------------------------

@@ -15,7 +15,7 @@ import time
 import tkinter as tk
 import tkinter.font as tkfont
 import winreg
-from dataclasses import dataclass, fields
+from dataclasses import asdict, dataclass, fields
 from datetime import datetime
 from tkinter import filedialog, messagebox, ttk
 from typing import TYPE_CHECKING, Callable
@@ -26,8 +26,8 @@ from .i18n import t as _t
 from . import autostart, branding, config, i18n, setup_local, textproc, win32
 from .cleanup import PROVIDERS, resolve_provider
 from .config import STYLE_CHOICES, Settings
-from .hotkey import ChordCapture, HotkeyError, display_hotkey, parse_hotkey
-from .store import Dictionary, History, Stats
+from .hotkey import ChordCapture, HotkeyError, display_hotkey, hotkey_warning, parse_hotkey
+from .store import Dictionary, History, Stats, backup_dictionary_path
 from .textproc import Replacement, Snippet
 from .transcribe import API, find_whisper_cli, resolve_model
 
@@ -421,7 +421,8 @@ class HotkeyField:
             self.status.configure(text=str(e), style="CardError.TLabel")
             return str(e)
         self._caps(display_hotkey(spec))
-        self.status.configure(text=self.help, style="CardMuted.TLabel")
+        warning = hotkey_warning(spec)
+        self.status.configure(text=f"{self.help} {warning}".strip(), style="CardMuted.TLabel")
         return None
 
     def start(self) -> None:
@@ -479,7 +480,7 @@ class SettingsWindow:
         self.env_all = config.load_env(self.paths)
         self.env_user = config.read_user_env(self.paths)
         self.dictionary = Dictionary.load(self.paths.dictionary)
-        self._dictionary_at_open = {r.heard.lower() for r in self.dictionary.replacements}
+        self._dictionary_at_open = {r.heard.lower(): r.write for r in self.dictionary.replacements}
         # the controller's instance: one lock for every writer of history.json
         self.history = getattr(app.controller, "history", None) or History(
             self.paths.history, self.s.history.keep, self.s.history.max_items)
@@ -1568,6 +1569,7 @@ class SettingsWindow:
             f = ttk.Frame(parent, style="Inner.TFrame")
             ttk.Button(f, text=_t("Exportar…"), command=self._dict_export).pack(side="left")
             ttk.Button(f, text=_t("Importar…"), command=self._dict_import).pack(side="left", padx=(self.px(8), 0))
+            ttk.Button(f, text=_t("Restaurar backup"), command=self._dict_restore).pack(side="left", padx=(self.px(8), 0))
             return f
 
         c.full(backup, sticky="w")
@@ -1579,21 +1581,34 @@ class SettingsWindow:
                    "Nenhuma correção ainda.\nElas aparecem aqui quando você corrige um ditado.")
 
     def _dict_export(self) -> None:
+        try:
+            settings = self.collect()
+        except ValueError as e:
+            _page, message = e.args if len(e.args) == 2 else ("general", str(e))
+            self.l_backup.configure(text=_t('Não foi possível exportar: {0}').format(message), style="CardError.TLabel")
+            return
         path = filedialog.asksaveasfilename(parent=self.top, title=_t("Exportar dicionário"),
                                             defaultextension=".json", initialfile="bira-flow-dicionario.json",
                                             filetypes=[("Dicionário do Bira Flow", "*.json")])
         if not path:
             return
-        data = {"vocabulary": [w.strip() for w in self.t_vocab.get("1.0", "end").splitlines() if w.strip()],
+        from . import __version__
+
+        data = {"version": 1,
+                "app_version": __version__,
+                "exported_at": datetime.now().isoformat(timespec="seconds"),
+                "vocabulary": settings.transcription.vocabulary,
                 "replacements": [{"heard": r.heard, "write": r.write} for r in self.dictionary.replacements],
-                "snippets": [{"trigger": sn.trigger, "text": sn.text} for sn in self.dictionary.snippets]}
+                "snippets": [{"trigger": sn.trigger, "text": sn.text} for sn in self.dictionary.snippets],
+                "settings": asdict(settings)}   # preferences only: the .env keys are never included
         try:
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, indent=2)
         except OSError as e:
             self.l_backup.configure(text=_t('Não foi possível exportar: {0}').format(e), style="CardError.TLabel")
             return
-        self.l_backup.configure(text=_t('Exportado ✓ ({0} correções, {1} snippets)').format(len(data['replacements']), len(data['snippets'])), style="CardOk.TLabel")
+        self.l_backup.configure(text=_t('Exportado ✓ ({0} correções, {1} snippets, configurações)').format(
+            len(data['replacements']), len(data['snippets'])), style="CardOk.TLabel")
 
     def _dict_import(self) -> None:
         path = filedialog.askopenfilename(parent=self.top, title=_t("Importar dicionário"),
@@ -1603,29 +1618,139 @@ class SettingsWindow:
         try:
             with open(path, encoding="utf-8-sig") as f:
                 data = json.load(f)
-            reps = [Replacement(str(r["heard"]), str(r["write"])) for r in data.get("replacements", [])
-                    if str(r.get("heard", "")).strip() and str(r.get("write", "")).strip()]
-            snips = [Snippet(str(s["trigger"]), str(s["text"])) for s in data.get("snippets", [])
-                     if str(s.get("trigger", "")).strip()]
-            vocab = [str(w).strip() for w in data.get("vocabulary", []) if str(w).strip()]
+            if not isinstance(data, dict):
+                raise ValueError(_t("formato desconhecido"))
+            if data.get("version", 0) not in (0, 1):
+                raise ValueError(_t("backup de uma versão mais nova do app"))
+            for key in ("replacements", "snippets", "vocabulary"):
+                if not isinstance(data.get(key, []), list):
+                    raise ValueError(f"{key}: lista esperada")
+            reps = [Replacement(r["heard"].strip(), r["write"].strip())
+                    for r in data.get("replacements", [])
+                    if isinstance(r, dict) and isinstance(r.get("heard"), str)
+                    and isinstance(r.get("write"), str) and r["heard"].strip() and r["write"].strip()]
+            snips = [Snippet(s["trigger"].strip(), s["text"])
+                     for s in data.get("snippets", [])
+                     if isinstance(s, dict) and isinstance(s.get("trigger"), str)
+                     and isinstance(s.get("text"), str) and s["trigger"].strip()]
+            vocab = [w.strip() for w in data.get("vocabulary", [])
+                     if isinstance(w, str) and w.strip()]
+            settings_obj = None
+            if data.get("settings") is not None:
+                settings_obj, settings_errors = config.settings_from_dict(data["settings"])
+                if settings_errors:
+                    raise ValueError("; ".join(settings_errors[:3]))
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
             self.l_backup.configure(text=_t('Arquivo inválido: {0}').format(e), style="CardError.TLabel")
             return
-        self.dictionary.add_replacements(reps)
-        for sn in snips:
-            for i, old in enumerate(self.dictionary.snippets):
-                if old.trigger.lower() == sn.trigger.lower():
-                    self.dictionary.snippets[i] = sn
-                    break
-            else:
-                self.dictionary.snippets.append(sn)
-        current = [w.strip() for w in self.t_vocab.get("1.0", "end").splitlines() if w.strip()]
-        merged = current + [w for w in vocab if w not in current]
+        replace_all = messagebox.askyesno(
+            _t("Bira Flow"),
+            _t("Substituir o dicionário atual pelo backup?\n\nSim = substituir tudo. "
+               "Não = mesclar com o que já existe."),
+            parent=self.top)
+        restore_settings = False
+        if settings_obj is not None:
+            restore_settings = messagebox.askyesno(
+                _t("Bira Flow"),
+                _t("Restaurar também as configurações do backup?\n\nAs atuais ficam guardadas em settings.toml.bak."),
+                parent=self.top)
+        if replace_all:
+            self.dictionary = Dictionary(list(reps), list(snips))
+            words = list(vocab)
+        else:
+            self.dictionary.add_replacements(reps)
+            for sn in snips:
+                for i, old in enumerate(self.dictionary.snippets):
+                    if old.trigger.lower() == sn.trigger.lower():
+                        self.dictionary.snippets[i] = sn
+                        break
+                else:
+                    self.dictionary.snippets.append(sn)
+            current = [w.strip() for w in self.t_vocab.get("1.0", "end").splitlines() if w.strip()]
+            words = current + [w for w in vocab if w not in current]
         self.t_vocab.delete("1.0", "end")
-        self.t_vocab.insert("1.0", "\n".join(merged))
+        self.t_vocab.insert("1.0", "\n".join(words))
         self._rep_refresh()
         self._snip_refresh()
-        self.l_backup.configure(text=_t('Importado ✓ ({0} correções, {1} snippets, {2} palavras). Clique em Salvar para guardar.').format(len(reps), len(snips), len(vocab)), style="CardOk.TLabel")
+        message = _t('Importado ✓ ({0} correções, {1} snippets, {2} palavras).').format(
+            len(reps), len(snips), len(vocab))
+        if restore_settings:
+            settings_obj.transcription.vocabulary = words
+            try:
+                self.app.apply_settings(settings_obj, {}, None, None, self.dictionary)
+            except OSError as e:
+                self.l_backup.configure(text=_t('Não foi possível salvar: {0}').format(e), style="CardError.TLabel")
+                return
+            self._saved = True
+            self.close()
+            return
+        try:
+            settings = self.collect()
+        except ValueError as e:
+            _page, text = e.args if len(e.args) == 2 else ("general", str(e))
+            self.l_backup.configure(text=_t('Importado, mas não salvo: {0}').format(text), style="CardError.TLabel")
+            return
+        try:
+            self.app.apply_settings(settings, {}, None, None, self.dictionary)
+        except OSError as e:
+            self.l_backup.configure(text=_t('Não foi possível salvar: {0}').format(e), style="CardError.TLabel")
+            return
+        self._snapshot = self._current_state()
+        self.l_backup.configure(text=message, style="CardOk.TLabel")
+
+    def _dict_restore(self) -> None:
+        bak = backup_dictionary_path(self.paths.dictionary)
+        if not bak.is_file():
+            self.l_backup.configure(text=_t("Nenhum backup automático ainda."), style="CardError.TLabel")
+            return
+        try:
+            raw = json.loads(bak.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                raise ValueError(_t("formato desconhecido"))
+        except (OSError, ValueError) as e:
+            self.l_backup.configure(text=_t('Arquivo inválido: {0}').format(e), style="CardError.TLabel")
+            return
+        if not messagebox.askyesno(
+                _t("Bira Flow"),
+                _t("Restaurar o dicionário do backup automático?\n\nO dicionário atual vai para o backup."),
+                parent=self.top):
+            return
+        restored = Dictionary.load(bak)
+        self.dictionary.replacements = restored.replacements
+        self.dictionary.snippets = restored.snippets
+        try:
+            self.dictionary.save(self.paths.dictionary)
+        except OSError as e:
+            self.l_backup.configure(text=_t('Não foi possível salvar: {0}').format(e), style="CardError.TLabel")
+            return
+        self._rep_refresh()
+        self._snip_refresh()
+        self._sync_dictionary_snapshot()
+        self.l_backup.configure(text=_t('Backup restaurado ✓ ({0} correções, {1} snippets).').format(
+            len(restored.replacements), len(restored.snippets)), style="CardOk.TLabel")
+
+    def _sync_dictionary_snapshot(self) -> None:
+        if self._snapshot is None:
+            return
+        state = list(self._snapshot)
+        state[1] = [(r.heard, r.write) for r in self.dictionary.replacements]
+        state[2] = [(sn.trigger, sn.text) for sn in self.dictionary.snippets]
+        self._snapshot = tuple(state)
+
+    def _merge_dictionary_from_disk(self) -> None:
+        """Pick up rules learned or undone by the controller while this window was open,
+        without overwriting the edits made here."""
+        disk = Dictionary.load(self.paths.dictionary)
+        base = self._dictionary_at_open
+        disk_map = {r.heard.lower(): r for r in disk.replacements}
+        ours = {r.heard.lower(): r for r in self.dictionary.replacements}
+        for key, rule in disk_map.items():
+            ours_write = ours[key].write if key in ours else None
+            if base.get(key) != rule.write and ours_write == base.get(key):
+                self.dictionary.add_replacements([rule])
+        for key in base:
+            if key not in disk_map and key in ours and ours[key].write == base[key]:
+                self.dictionary.replacements.remove(ours[key])
 
     def _paste_screenshot(self, _event=None) -> None:
         """Ctrl+V on the Dicionário page with an image on the clipboard (not in a text field)."""
@@ -2308,10 +2433,8 @@ class SettingsWindow:
             self.show(page)
             self.status.configure(text=message)
             return
-        # keep corrections learned from edits while this window was open
-        learned_meanwhile = [r for r in Dictionary.load(self.paths.dictionary).replacements
-                             if r.heard.lower() not in self._dictionary_at_open]
-        self.dictionary.add_replacements(learned_meanwhile)
+        # keep corrections learned/undone from edits while this window was open
+        self._merge_dictionary_from_disk()
         env_updates = {k: v.get().strip() for k, v in self.v_keys.items()
                        if v.get().strip() != self.env_user.get(k, "")}
         if self._snapshot is not None:

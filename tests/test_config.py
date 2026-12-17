@@ -195,3 +195,20 @@ def test_email_style_default_bumped_once(tmp_path):
     assert load_settings(paths)[0].styles.email == "email"     # the old default becomes the e-mail layout
     paths.settings.write_text(old, encoding="utf-8")            # chosen again later: the user's choice
     assert load_settings(paths)[0].styles.email == "formal"
+
+
+def test_settings_dict_roundtrip_and_validation():
+    from dataclasses import asdict
+
+    from biraflow.config import settings_from_dict
+
+    s = Settings()
+    s.hotkey.keys = "lalt"
+    s.transcription.vocabulary = ["Kayth", "Bira"]
+    s.ui.sounds = False
+    data = asdict(s)
+    restored, errors = settings_from_dict(data)
+    assert not errors and restored == s
+    data["hotkey"]["tap_max_ms"] = "rápido"
+    _, errors = settings_from_dict(data)
+    assert errors and "tap_max_ms" in errors[0]
