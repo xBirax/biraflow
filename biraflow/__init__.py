@@ -6,4 +6,4 @@ import os
 # is first imported; whisper.cpp's BLAS build sets its own thread count from -t.
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
-__version__ = "1.1.1"
+__version__ = "1.2.0"
