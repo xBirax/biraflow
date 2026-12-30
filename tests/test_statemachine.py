@@ -10,6 +10,19 @@ def make():
     return DictationMachine(tap_max=0.25, double_tap_window=0.4, max_seconds=300)
 
 
+def test_toggle_handsfree_timeout_cancel_and_hold():
+    m = make()
+    assert m.toggle_handsfree(1)[0].mode is Mode.HANDSFREE
+    assert m.deadline == 301
+    assert kinds(m.toggle_handsfree(301)) == [FINISH]
+    assert not m.recording
+    m.toggle_handsfree(302)
+    assert kinds(m.escape(303)) == [DISCARD]
+    m.press(304)
+    assert not m.toggle_handsfree(305)
+    assert m.release(306)[0].mode is Mode.HOLD
+
+
 def test_hold_to_talk():
     m = make()
     assert kinds(m.press(0.0)) == [START]

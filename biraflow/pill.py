@@ -206,6 +206,7 @@ class Pill:
         if self._kind == "rec":
             elapsed = _clock(now - self._started)
             label, tone = {Mode.HANDSFREE: ("Mãos livres", "handsfree"),
+                           Mode.TRANSLATE: ("Traduzir", "handsfree"),
                            Mode.COMMAND: ("Comando", "command")}.get(self._mode, ("Ditando", "hold"))
             left = self._deadline - now if self._deadline else float("inf")
             if left <= 30:   # the auto-stop is near, in every mode

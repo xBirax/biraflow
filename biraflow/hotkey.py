@@ -184,9 +184,10 @@ class ChordTracker:
                         events.append("esc")
                     elif vk not in self._all_vks():
                         events.append("other")
-                    elif self.enabled and self.suppress and any(
-                            vk in h.suppressible and h.is_active(self._down)
-                            for h in (hk, *self.extras.values())):
+                    elif self.enabled and self.suppress and (
+                            (vk in hk.suppressible and hk.is_active(self._down))
+                            or any(vk in h.suppressible and h.is_active(self._down)
+                                   and self._matches_extra(name, h) for name, h in self.extras.items())):
                         self._suppressed.add(vk)
                 swallow = vk in self._suppressed
                 self._key_was_down = not repeat and vk not in MODIFIER_VKS and vk != VK_ESCAPE
@@ -229,6 +230,10 @@ class ChordTracker:
         for kind in events:
             self._emit(kind, now)
 
+    def _matches_extra(self, name: str, hk: Hotkey) -> bool:
+        # A standalone F9 must not start a recording or swallow F9 during Ctrl+F9.
+        return name not in ("handsfree", "translate") or self._down <= hk.vks
+
     def _update_active(self, events: list[str]) -> None:
         active = self.enabled and self.hotkey.is_active(self._down)
         if active != self._active:
@@ -240,7 +245,8 @@ class ChordTracker:
             on = self.enabled and hk.is_active(self._down)
             if on and name not in self._extra_active:
                 self._extra_active.add(name)
-                events.append(name)
+                if self._matches_extra(name, hk):
+                    events.append(name)
             elif not on:
                 self._extra_active.discard(name)
 

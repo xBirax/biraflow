@@ -17,7 +17,7 @@ from typing import Callable, Protocol
 import numpy as np
 
 from .i18n import t as _t
-from . import appcontext, audiofile, i18n, inserter, textproc, win32
+from . import appcontext, audiofile, destination, i18n, inserter, textproc, win32
 from .appcontext import AppContext
 from .audio import RATE, Recorder, level_from_rms, normalize, peak_rms, read_wav, trim_silence, write_wav
 from .cancel import Cancelled, CancelToken
@@ -48,6 +48,7 @@ class Ui(Protocol):
     def error(self, text: str) -> None: ...
     def hide(self) -> None: ...
     def preview(self, text: str) -> None: ...
+    def review(self, text: str, translation: str) -> None: ...
     def status(self, state: str) -> None: ...
 
     def refresh_menu(self) -> None: ...
@@ -65,6 +66,14 @@ class Job:
     done: threading.Event = field(default_factory=threading.Event)
     retry_path: object = None               # the failed-audio file this job re-transcribes
     wake: str = ""                          # started by voice: this phrase opens the transcript
+    field: destination.Destination | None = None
+    translate: bool = False
+
+    def check_insert(self) -> None:
+        self.token.check()
+        if not destination.matches(self.field, self.target):
+            raise inserter.NotPasted(_t("Destino não confirmado. Use Colar último ditado no campo certo."))
+        self.token.check()
 
     def wait_turn(self) -> None:
         """Results are pasted in the order they were spoken."""
@@ -156,6 +165,8 @@ class Controller:
         self.last_text: str | None = recent[0]["text"] if recent else None
         self._context = AppContext()
         self._target = 0
+        self._field = self._last_field = None
+        self._translate = False
         self._jobs: list[Job] = []  # running transcriptions, oldest first
         self.meeting_active: Callable[[], bool] = lambda: False   # set by the App
         self._job_seq = 0
@@ -230,7 +241,7 @@ class Controller:
         try:
             # Send the mask right here (hook thread), before the modifier is released:
             # queued, a quick Alt tap could open the menu bar before the controller reacts.
-            if kind in ("press", "command", "paste_last") and self._needs_mask() and not self._ignored_app():
+            if kind in ("press", "command", "paste_last", "handsfree", "translate") and self._needs_mask() and not self._ignored_app():
                 inserter.tap_mask_key()
         finally:
             self.events.put((kind, t))   # never lose the event, even if the mask call fails
@@ -339,7 +350,7 @@ class Controller:
 
     def _handle(self, kind: str, payload) -> None:
         m = self.machine
-        if kind in ("press", "command") and not m.recording and self._ignored_app():
+        if kind in ("press", "command", "handsfree", "translate") and not m.recording and self._ignored_app():
             log.info("hotkey ignored: %s is in ignore_apps", appcontext.foreground().exe)
             return
         if kind == "voice_call":
@@ -351,6 +362,19 @@ class Controller:
             self._apply(m.release(payload))
         elif kind == "command":
             self._apply(m.command(payload))
+        elif kind in ("handsfree", "translate"):
+            actions = m.toggle_handsfree(payload)
+            if kind == "translate" and any(a.kind == START for a in actions):
+                self._start_recording(Mode.HANDSFREE, translate=True)
+            else:
+                self._apply(actions)
+        elif kind == "job_review":
+            job_id, text, translation = payload
+            if self._end_job(job_id):
+                self._set_last_text(text)
+                if not m.recording:
+                    self.ui.hide()
+                self.ui.review(text, translation)
         elif kind == "paste_last":
             self._paste_last()
         elif kind == "retry_audio":
@@ -462,12 +486,14 @@ class Controller:
 
     # --- recording ------------------------------------------------------------------
 
-    def _start_recording(self, mode: Mode = Mode.HOLD) -> None:
+    def _start_recording(self, mode: Mode = Mode.HOLD, *, translate: bool = False) -> None:
         try:
             self._context = appcontext.foreground()  # the app being dictated into
         except Exception:
             self._context = AppContext()
         self._target = win32.foreground_root()
+        self._field = destination.capture(self._context, self._target)
+        self._translate = translate
         self.edits.stop()
         if self.settings.history.learn_from_edits and self._target:
             # browsers/chat apps expose the message box to UI Automation only after a
@@ -475,7 +501,7 @@ class Controller:
             target = self._target
             threading.Thread(target=_wake_quietly, args=(target,), name="uia-wake", daemon=True).start()
         # the pill first: opening the microphone takes 100–300 ms and the pill should not lag
-        self.ui.recording(mode, self.machine.started_at, self.machine.deadline)
+        self.ui.recording(Mode.TRANSLATE if translate else mode, self.machine.started_at, self.machine.deadline)
         self._last_voice = time.monotonic()
         if self._voice:
             self._last_voice += 2.0   # a moment to start talking after the phrase
@@ -542,15 +568,16 @@ class Controller:
 
     def _start_job(self, audio: np.ndarray, mode: Mode, retry_path=None, wake: str = "") -> None:
         self._job_seq += 1
-        job = Job(self._job_seq, CancelToken(), mode, self._context, audio.size / RATE,
+        job = Job(self._job_seq, CancelToken(), Mode.TRANSLATE if self._translate else mode,
+                  self._context, audio.size / RATE,
                   target=self._target, after=self._jobs[-1].done if self._jobs else None, retry_path=retry_path,
-                  wake=wake)
+                  wake=wake, field=self._field, translate=self._translate)
         self._jobs.append(job)
         self.machine.busy = True
         self.ui.busy(_t("Executando comando…") if job.mode is Mode.COMMAND
                      else _t('Transcrevendo {0:.0f} min…').format(job.seconds / 60) if job.seconds >= 60
                      else _t('Transcrevendo {0:.0f} s…').format(job.seconds) if job.seconds >= 15 else _t("Transcrevendo…"))
-        target = self._run_command_job if job.mode is Mode.COMMAND else self._run_job
+        target = self._run_command_job if job.mode is Mode.COMMAND and not job.translate else self._run_job
         threading.Thread(target=target, args=(job, audio, self.settings),
                          name=f"job-{job.id}", daemon=True).start()
 
@@ -569,6 +596,8 @@ class Controller:
             return
         self._context = appcontext.foreground()
         self._target = win32.foreground_root()
+        self._field = destination.capture(self._context, self._target)
+        self._translate = False
         self._start_job(audio, Mode.HOLD, retry_path=path)
 
     def _paste_last(self) -> None:
@@ -578,12 +607,19 @@ class Controller:
             self.ui.flash(_t("Nenhum ditado para colar ainda"), "info", 1500)
             return
         text, output = self.last_text, replace(self.settings.output, trailing_space=False)
+        context = appcontext.foreground()
+        target = win32.foreground_root()
+        field = destination.capture(context, target)
+
+        def check():
+            if not destination.matches(field, target):
+                raise inserter.NotPasted(_t("Confirme o destino ou copie o ditado pela bandeja."))
 
         self._last_insert = NO_INSERT  # "apagar último ditado" must not count this paste
 
         def run() -> None:
             try:
-                restore = inserter.insert(text, output, lambda: None)
+                restore = inserter.insert(text, output, check, target=target)
                 if restore:
                     restore()
             except Exception as e:
@@ -622,7 +658,7 @@ class Controller:
             hints.insert(0, job.wake)   # so Whisper writes the phrase as such and it can be removed
         when, app, text = self._previous
         context = ""
-        if text and app == job.context.exe and time.monotonic() - when < CONTEXT_SECONDS:
+        if job.field is None and text and app == job.context.exe and time.monotonic() - when < CONTEXT_SECONDS:
             context = re_last_sentence(text)
         return replace(cfg, vocabulary=hints, context=context)
 
@@ -657,6 +693,19 @@ class Controller:
         except OSError as e:
             log.warning("could not save history: %s", e)
 
+    @staticmethod
+    def _try_enter(job: Job, *, after_insert: bool) -> bool:
+        # Only a standalone command may wait for the hotkey to be released.
+        # After insertion a new modifier can mean the user is switching windows.
+        if not job.target or not inserter.wait_for_modifiers_released(timeout=0 if after_insert else 1.5):
+            return False
+        if not destination.matches(job.field, job.target) or win32.foreground_root() != job.target or job.token.cancelled:
+            return False
+        if job.field is not None and not inserter.wait_for_modifiers_released(timeout=0):
+            return False
+        inserter.press_enter()
+        return True
+
     def _run_job(self, job: Job, audio: np.ndarray, settings: Settings) -> None:
         restore = None
         raw = text = ""
@@ -672,6 +721,13 @@ class Controller:
                 self.ui.refresh_menu()
             if not raw:
                 self.post("job_done", (job.id, ""))
+                return
+            if job.translate:
+                # Literal dictation only. Even spoken send/undo commands are never executed here.
+                job.wait_turn()
+                self._record(job, raw, raw)
+                self._last_insert = NO_INSERT
+                self.post("job_review", (job.id, raw, job.field.translation if job.field else "off"))
                 return
             if textproc.wants_undo(raw):
                 job.wait_turn()
@@ -689,7 +745,8 @@ class Controller:
             prepared = textproc.prepare(raw, local=cl.local_rules, spoken=cl.spoken_punctuation,
                                         send_phrases=send_phrases,
                                         snippets=dictionary.snippets)
-            style = self._style(settings, job.context)
+            style = (getattr(settings.styles, job.field.category, "neutral")
+                     if job.field and settings.styles.enabled else self._style(settings, job.context))
             cleaner = Cleaner(cl, env, settings.transcription.vocabulary)
             cleaned = prepared.text
             if (cleaner.active and not prepared.snippet_only and prepared.text
@@ -707,11 +764,7 @@ class Controller:
                 if prepared.send:
                     job.wait_turn()
                     self._last_insert = NO_INSERT
-                    # only the send phrase: Enter, but never into another window or with
-                    # Ctrl/Win still held (Win+Ctrl+Enter starts the Narrator)
-                    if inserter.wait_for_modifiers_released() and win32.foreground_root() == job.target:
-                        inserter.press_enter()
-                    else:
+                    if not self._try_enter(job, after_insert=False):
                         self.post("job_note", (job.id, _t("Enter não enviado: a janela mudou ou havia teclas pressionadas")))
                         return
                 self.post("job_done", (job.id, ""))
@@ -722,17 +775,18 @@ class Controller:
             used = replace(out, trailing_space=out.trailing_space and not prepared.send)
             activity = self._key_activity   # keys typed from here on block "apagar último ditado"
             try:
-                restore = inserter.insert(text, used, job.token.check, target=job.target)
+                restore = inserter.insert(text, used, job.check_insert, target=job.target)
             except inserter.NotPasted as e:
                 log.info("job %d: not pasted (%s)", job.id, e)
                 self._record(job, raw, text)
                 self.post("job_held", (job.id, text, str(e)))
                 return
+            sent = False
             if prepared.send:
                 time.sleep(0.05)
-                inserter.press_enter()
+                sent = self._try_enter(job, after_insert=True)
             log.info("job %d: inserted %d chars (%s%s)", job.id, len(text), out.method,
-                     ", Enter" if prepared.send else "")
+                     ", Enter" if sent else "")
             if restore:  # before the next job may touch the clipboard
                 try:
                     restore()
@@ -740,16 +794,20 @@ class Controller:
                     log.warning("job %d: clipboard not restored (%s)", job.id, e)
                 restore = None
             self._previous = (time.monotonic(), job.context.exe, text)
+            self._last_field = job.field
             if prepared.send:
                 self._last_insert = NO_INSERT
             else:
                 typed = textproc.backspace_count(text) + (
                     1 if used.trailing_space and not text.endswith((" ", "\n")) else 0)
                 self._last_insert = (time.monotonic(), job.target, typed, activity)
-            if settings.history.learn_from_edits and not prepared.send:
+            if settings.history.learn_from_edits and not prepared.send and job.field is None:
                 self.edits.watch(text, job.target)
             self._record(job, raw, text)
-            self.post("job_done", (job.id, text))
+            if prepared.send and not sent:
+                self.post("job_held", (job.id, text, _t("Enter não enviado: a janela mudou ou havia teclas pressionadas")))
+            else:
+                self.post("job_done", (job.id, text))
         except Cancelled:
             # Esc reaches the hook from any app: minutes of dictation are not thrown away by it
             if job.seconds >= KEEP_CANCELLED_SECONDS and self._keep_failed_audio(audio, job):
@@ -789,6 +847,8 @@ class Controller:
             return "Nada para apagar: só funciona logo depois de colar, sem digitar nada no meio"
         if not inserter.wait_for_modifiers_released():   # Ctrl+Backspace would delete whole words
             return "Nada apagado: solte as teclas e diga de novo"
+        if job.field != self._last_field or not destination.matches(job.field, job.target):
+            return _t("O destino mudou. Nada foi apagado.")
         inserter.backspace(chars)
         self._last_insert = NO_INSERT
         self._previous = (0.0, "", "")
@@ -849,6 +909,9 @@ class Controller:
             if not cleaner.active:
                 raise CleanupError("O modo comando precisa de um provedor de LLM (aba Chaves de API).")
             job.wait_turn()  # earlier dictations land first; the selection is read after them
+            if not destination.matches(job.field, job.target):
+                self.post("job_note", (job.id, _t("Destino não confirmado. Comando cancelado.")))
+                return
             saved = inserter.snapshot()
             # Ctrl+C in a terminal would interrupt the running program: no selection there.
             selection = "" if job.context.is_terminal else inserter.copy_selection()
@@ -865,7 +928,7 @@ class Controller:
                      time.monotonic() - t1, len(selection))
             try:
                 inserter.insert(result, replace(settings.output, restore_clipboard=False, trailing_space=False),
-                                job.token.check, target=job.target)
+                                job.check_insert, target=job.target)
             except inserter.NotPasted as e:
                 clipboard_settled = True   # the result waits on the clipboard for Ctrl+V
                 self._record(job, instruction, result)
@@ -1011,13 +1074,26 @@ class Controller:
         except HotkeyError:
             main = parse_hotkey(DEFAULT_HOTKEY)
         for name, spec, label in (("command", settings.hotkey.command_keys, "modo comando"),
-                                  ("paste_last", settings.hotkey.paste_last_keys, "colar último ditado")):
+                                  ("paste_last", settings.hotkey.paste_last_keys, "colar último ditado"),
+                                  ("handsfree", settings.hotkey.handsfree_keys, "modo mãos livres"),
+                                  ("translate", settings.hotkey.translation_keys, "traduzir por voz")):
             if not spec.strip():
                 continue
             try:
                 hk = parse_hotkey(spec)
             except HotkeyError as e:
                 errors.append(f"Atalho do {label} inválido: {e}")
+                continue
+            if name in ("handsfree", "translate"):
+                # Test both directions, including a specific side (e.g. left Alt)
+                # inside a generic chord (e.g. Ctrl+Win+Alt).
+                conflict = next((other for other in (main, *extras.values())
+                                 if hk.is_active(other.vks) or other.is_active(hk.vks)), None)
+                if conflict:
+                    errors.append(_t("O atalho de {0} ({1}) conflita com {2}. Escolha outra tecla.")
+                                  .format(label, hk.text, conflict.text))
+                    continue
+                extras[name] = hk
                 continue
             problem = extra_hotkey_problem(name, hk, main)
             if problem:
@@ -1160,7 +1236,7 @@ class Controller:
         if not self.enabled or self.machine.recording or self._jobs or self._ignored_app():
             w.release()
             return
-        actions = self.machine.start_voice(time.monotonic())
+        actions = self.machine.start_handsfree(time.monotonic())
         if not actions:
             w.release()
             return

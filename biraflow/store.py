@@ -167,7 +167,7 @@ class History:
         entry = {"id": uuid.uuid4().hex[:12], "ts": time.time(), "app": app, "mode": mode,
                  "raw": raw, "text": text, "seconds": round(seconds, 2), "words": count_words(text)}
         with self._lock:
-            _write_json(self.path, [entry] + self._load())
+            _write_json(self.path, ([entry] + self._load())[: self.max_items])
         return entry
 
     def update(self, entry_id: str, **fields) -> None:

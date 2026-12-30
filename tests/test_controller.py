@@ -126,6 +126,85 @@ def test_hold_to_talk_inserts_sanitized_text(rig):
     assert not list(paths.tmp_dir.glob("rec-*"))   # temp audio deleted
 
 
+def test_voice_translation_is_review_only_even_with_send_phrase(rig, monkeypatch):
+    c, ui, inserted, _, paths = rig
+    c.spoken["text"] = "valor de 50 reais pressione enter"
+    monkeypatch.setattr(ctl.destination, "capture", lambda *_: ctl.destination.Destination("a"*64, "personal", "es"))
+    monkeypatch.setattr(ctl.inserter, "tap_mask_key", lambda: None)
+    settings = Settings()
+    settings.hotkey.translation_keys = "f10"
+    c.tracker.configure(c.hotkey, True, c._parse_extras(settings, []))
+    for i in range(2):
+        c.tracker.handle(0x79, True)
+        c.tracker.handle(0x79, False)
+    assert wait_for(lambda: "review" in ui.names())
+    assert ("review", (c.spoken["text"], "es")) in ui.calls
+    assert inserted == []
+    assert c.history.entries()[0]["mode"] == "translate"
+    assert c.last_text == c.spoken["text"]
+
+
+@pytest.mark.parametrize("category,expected", [("personal","casual"), ("email","email")])
+def test_workspace_uses_real_service_style_and_blocks_chat_switch(rig, monkeypatch, category, expected):
+    c, ui, inserted, gate, paths = rig
+    gate.clear()
+    active = [ctl.destination.Destination("a"*64, category)]
+    monkeypatch.setattr(ctl.win32, "foreground_root", lambda: 101)
+    monkeypatch.setattr(ctl.destination, "capture", lambda *_: active[0])
+    styles = []
+    original = ctl.textproc.finish
+    def finish(text, prepared, replacements, style):
+        styles.append(style)
+        return original(text, prepared, replacements, style)
+    monkeypatch.setattr(ctl.textproc, "finish", finish)
+    c.spoken["text"] = "teste de destino pressione enter"
+    hold(c)
+    assert wait_for(lambda: c.cfgs)
+    active[0] = ctl.destination.Destination("b"*64, category)
+    gate.set()
+    assert wait_for(lambda: c.last_text)
+    assert not inserted and styles == [expected]
+    assert any(n == "flash" and "Destino" in args[0] for n, args in ui.calls)
+
+
+def test_workspace_switch_between_paste_and_enter(rig, monkeypatch):
+    c, ui, inserted, _, _ = rig
+    field = [ctl.destination.Destination("a"*64, "personal")]
+    monkeypatch.setattr(ctl.win32, "foreground_root", lambda: 101)
+    monkeypatch.setattr(ctl.destination, "capture", lambda *_: field[0])
+    def paste(text, cfg, check, target=None):
+        check()
+        inserted.append(text)
+        field[0] = ctl.destination.Destination("b"*64, "personal")
+    monkeypatch.setattr(ctl.inserter, "insert", paste)
+    c.spoken["text"] = "teste de envio pressione enter"
+    hold(c)
+    assert wait_for(lambda: c.last_text)
+    assert inserted == ["Teste de envio"]
+
+
+def test_dedicated_handsfree_shortcut(rig, monkeypatch):
+    c, ui, inserted, _, _ = rig
+    monkeypatch.setattr(ctl.inserter, "tap_mask_key", lambda: None)
+    settings = Settings()
+    settings.hotkey.handsfree_keys = "f9"
+    errors = []
+    extras = c._parse_extras(settings, errors)
+    assert not errors
+    c.tracker.configure(c.hotkey, True, extras)
+    f9 = 0x78
+    c.tracker.handle(f9, True)
+    c.tracker.handle(f9, False)
+    assert wait_for(lambda: c.recorder.started == 1)
+    assert c.machine.phase is ctl.Phase.HANDSFREE
+    c.tracker.handle(f9, True)
+    c.tracker.handle(f9, False)
+    assert wait_for(lambda: c.last_text)
+    assert inserted == ["Olá mundo"]
+    assert c.history.entries()[0]["mode"] == "handsfree"
+    assert not c.machine.recording
+
+
 def test_double_tap_handsfree_then_tap_to_stop(rig):
     c, ui, inserted, _, _ = rig
     t0 = time.monotonic()
@@ -202,9 +281,10 @@ def hold(c):
     key(c, "release", t0 + 1.0)
 
 
-def test_snippets_replacements_send_and_history(rig):
+def test_snippets_replacements_send_and_history(rig, monkeypatch):
     from biraflow.store import Dictionary, Replacement, Snippet
 
+    monkeypatch.setattr(ctl.win32, "foreground_root", lambda: 101)
     c, ui, inserted, _, paths = rig
     Dictionary([Replacement("ese", "esse")], [Snippet("meu email", "bira@exemplo.com")]).save(paths.dictionary)
     c.spoken["text"] = "manda ese arquivo pro meu e-mail vírgula por favor pressione enter"
@@ -215,6 +295,51 @@ def test_snippets_replacements_send_and_history(rig):
     entry = c.history.entries()[0]
     assert entry["app"] == "whatsapp.exe" and entry["text"] == inserted[0] and entry["mode"] == "hold"
     assert wait_for(lambda: c.stats.read()["dictations"] == 1)   # saved right after the history
+
+
+@pytest.mark.parametrize("destination", [101, 202])
+def test_enter_only_checks_focus_after_modifiers(rig, monkeypatch, destination):
+    c, ui, inserted, _, paths = rig
+    focus = 101
+
+    def release(timeout=1.5):
+        nonlocal focus
+        focus = destination
+        return True
+
+    monkeypatch.setattr(ctl.win32, "foreground_root", lambda: focus)
+    monkeypatch.setattr(ctl.inserter, "wait_for_modifiers_released", release)
+    c.spoken["text"] = "pressione enter"
+    hold(c)
+    assert wait_for(lambda: "flash" in ui.names())
+    assert inserted == (["<ENTER>"] if destination == 101 else [])
+
+
+@pytest.mark.parametrize("reason", ["switch", "modifier", "cancel", "unknown"])
+def test_enter_rechecks_destination_after_paste(rig, monkeypatch, reason):
+    c, ui, inserted, _, paths = rig
+    focus = 0 if reason == "unknown" else 101
+    monkeypatch.setattr(ctl.win32, "foreground_root", lambda: focus)
+
+    def paste(text, cfg, check, target=None):
+        nonlocal focus
+        check()
+        assert target == focus
+        inserted.append(text)
+        if reason == "switch":
+            focus = 202
+        elif reason == "modifier":
+            monkeypatch.setattr(ctl.inserter, "wait_for_modifiers_released", lambda timeout=1.5: False)
+        elif reason == "cancel":
+            c._jobs[0].token.cancel()
+        return lambda: inserted.append("restored")
+
+    monkeypatch.setattr(ctl.inserter, "insert", paste)
+    c.spoken["text"] = "teste de envio pressione enter"
+    hold(c)
+    assert wait_for(lambda: c.last_text == "Teste de envio")
+    assert inserted == ["Teste de envio", "restored"]
+    assert [entry["text"] for entry in c.history.entries()] == ["Teste de envio"]
 
 
 def test_history_never_keeps_nothing(rig):

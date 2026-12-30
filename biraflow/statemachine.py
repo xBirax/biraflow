@@ -35,6 +35,7 @@ class Phase(Enum):
 
 class Mode(Enum):
     HOLD = "hold"
+    TRANSLATE = "translate"
     HANDSFREE = "handsfree"
     COMMAND = "command"
 
@@ -142,8 +143,14 @@ class DictationMachine:
             return [Action(FINISH, self._finish_mode(mode), "timeout")]
         return []
 
-    def start_voice(self, now: float) -> list[Action]:
-        """Voice activation ("Ei Bira"): record hands-free, as after a double tap."""
+    def toggle_handsfree(self, now: float) -> list[Action]:
+        """A dedicated key never restarts a recording that just reached its limit."""
+        if self.phase is Phase.HANDSFREE:
+            return self.tick(now) or self.finish_handsfree("tap")
+        return self.start_handsfree(now)
+
+    def start_handsfree(self, now: float) -> list[Action]:
+        """Start directly from a dedicated shortcut or the wake phrase."""
         if self.phase is not Phase.IDLE:
             return []
         self.phase = Phase.HANDSFREE

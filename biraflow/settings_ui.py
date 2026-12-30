@@ -281,7 +281,7 @@ class Page:
         def wrap_helps(e):
             full = max(px(360), e.width - px(56) - px(40))
             for lbl, column in self.helps:
-                lbl.configure(wraplength=max(px(260), full - px(252)) if column else full)
+                lbl.configure(wraplength=full - px(252) if column and full >= px(640) else full)
 
         canvas.bind("<Configure>", wrap_helps, add="+")
         ttk.Label(self.inner, text=title, font="SunValleyTitleFont").pack(anchor="w")
@@ -311,6 +311,21 @@ class Card:
         self.frame.columnconfigure(0, minsize=px(232))  # every card lines up its fields
         self.frame.columnconfigure(1, weight=1)
         self.row = 0
+        self.fields = []
+        self.stacked = None
+        self.frame.bind("<Configure>", self._reflow)
+
+    def _reflow(self, event):
+        px = self.win.px
+        stacked = event.width < px(680)
+        if stacked == self.stacked:
+            return
+        self.stacked = stacked
+        for row, label, control, hint in self.fields:
+            label.grid_configure(columnspan=2 if stacked else 1, pady=(px(6), 0 if stacked else px(6)))
+            control.grid_configure(row=row + int(stacked), column=int(not stacked), columnspan=2 if stacked else 1)
+            if hint is not None:
+                hint.grid_configure(column=int(not stacked), columnspan=2 if stacked else 1)
 
     def _help(self, text: str, column: int = 1, span: int = 1) -> ttk.Label:
         lbl = ttk.Label(self.frame, text=text, style="CardMuted.TLabel",
@@ -323,13 +338,13 @@ class Card:
     def field(self, label: str, make: Callable[[ttk.Frame], tk.Widget], help: str = "",
               sticky: str = "w") -> tk.Widget:
         px = self.win.px
-        ttk.Label(self.frame, text=label, style="Card.TLabel").grid(
-            row=self.row, column=0, sticky="w", padx=(0, px(20)), pady=px(6))
+        title = ttk.Label(self.frame, text=label, style="Card.TLabel", wraplength=px(210))
+        title.grid(row=self.row, column=0, sticky="w", padx=(0, px(20)), pady=px(6))
         widget = make(self.frame)
         widget.grid(row=self.row, column=1, sticky=sticky, pady=px(6))
-        self.row += 1
-        if help:
-            self._help(help)
+        row = self.row
+        self.row += 2
+        self.fields.append((row, title, widget, self._help(help) if help else None))
         return widget
 
     def switch(self, text: str, var: tk.BooleanVar, help: str = "") -> None:
@@ -363,22 +378,33 @@ class HotkeyField:
         self.warn_conflicts = warn_conflicts
         self.var = tk.StringVar(value=value)
         self.capture: ChordCapture | None = None
+        self._timer = None
+        self.clear_button = None
         self.deadline = 0.0
 
         def make(parent):
             f = ttk.Frame(parent, style="Inner.TFrame")
             self.keycap = tk.Frame(f, bg=win.pal.bg)
-            self.keycap.pack(side="left", padx=(0, win.px(20)))
-            self.button = ttk.Button(f, text=_t("Gravar"), command=self.start)
+            self.keycap.grid(row=0, column=0, sticky="w", padx=(0, win.px(14)))
+            actions = ttk.Frame(f, style="Inner.TFrame")
+            actions.grid(row=0, column=1, sticky="w")
+            self.button = ttk.Button(actions, text=_t("Gravar"), command=self.start)
             self.button.pack(side="left")
             if optional:
-                ttk.Button(f, text=_t("Desativar"), command=lambda: self.var.set("")).pack(side="left", padx=(win.px(6), 0))
+                self.clear_button = ttk.Button(actions, text=_t("Desativar"), command=lambda: self.var.set(""))
+                self.clear_button.pack(side="left", padx=(win.px(6), 0))
+
+            def fit(_):
+                stack = self.keycap.winfo_reqwidth() + win.px(14) + actions.winfo_reqwidth() > f.winfo_width()
+                actions.grid_configure(row=int(stack), column=int(not stack), pady=(win.px(5) if stack else 0, 0))
+
+            f.bind("<Configure>", fit)
+            self.keycap.bind("<Configure>", fit)
             return f
 
-        card.field(label, make)
+        card.field(label, make, sticky="ew")
         self.status = card.note(help)
         self.help = help
-        self.var.trace_add("write", lambda *_: self.validate())
         self.validate()
 
     def _caps(self, text: str, keys: bool = True, active: bool = False) -> None:
@@ -411,6 +437,8 @@ class HotkeyField:
 
     def validate(self) -> str | None:
         spec = self.var.get().strip()
+        if self.clear_button is not None:
+            self.clear_button.configure(state="normal" if spec and not self.capture else "disabled")
         if not spec and self.optional:
             self._caps("Desativado", keys=False)
             self.status.configure(text=self.help, style="CardMuted.TLabel")
@@ -431,6 +459,9 @@ class HotkeyField:
             return
         self.win.active_field = self
         self.capture = self.win.app.start_capture()
+        if self.clear_button is not None:
+            self.clear_button.configure(state="disabled")
+        self.win.save_button.configure(state="disabled")
         self.deadline = time.monotonic() + 10
         self.button.configure(text=_t("Cancelar"), command=self.cancel)
         self._caps("Pressione a combinação…", keys=False, active=True)
@@ -442,24 +473,32 @@ class HotkeyField:
             self.capture.cancelled = self.capture.done = True
 
     def _poll(self) -> None:
+        self._timer = None
         cap = self.capture
         if cap is None:
             return
         if not cap.done and time.monotonic() < self.deadline:
             if cap.pressed:
                 self._caps(display_hotkey(cap.spec), active=True)
-            self.win.top.after(40, self._poll)
+            self._timer = self.win.top.after(40, self._poll)
             return
         self.stop()
         if cap.done and not cap.cancelled and cap.spec:
             self.var.set(cap.spec)
-        self.validate()
+        else:
+            self.validate()
+            if not cap.done:
+                self.status.configure(text=_t("Tempo esgotado. O atalho anterior foi mantido. Clique em Gravar para tentar de novo."))
 
     def stop(self) -> None:
+        if self._timer is not None:
+            self.win.top.after_cancel(self._timer)
+            self._timer = None
         if self.capture is not None:
             self.win.app.stop_capture()
             self.capture = None
         self.win.active_field = None
+        self.win.save_button.configure(state="normal")
         self.button.configure(text=_t("Gravar"), command=self.start)
 
 
@@ -528,7 +567,7 @@ class SettingsWindow:
         w, h = min(self.px(1020), sw - self.px(40)), min(self.px(780), sh - self.px(90))
         self.top.geometry(self._saved_geometry(w, h) or
                           f"{w}x{h}+{(sw - w) // 2}+{max(0, (sh - h) // 2 - self.px(30))}")
-        self.top.minsize(self.px(820), self.px(560))
+        self.top.minsize(min(w, self.px(560)), min(h, self.px(400)))
         self.top.protocol("WM_DELETE_WINDOW", self.cancel)
         self.top.bind("<Escape>", lambda _: self.cancel() if self.active_field is None else None)
         # one binding for the window: bind_all on every <Enter> left a Tcl command (and this
@@ -577,7 +616,7 @@ class SettingsWindow:
         u = ctypes.windll.user32
         vx, vy, vw, vh = (u.GetSystemMetrics(76), u.GetSystemMetrics(77), u.GetSystemMetrics(78),
                           u.GetSystemMetrics(79))   # the virtual screen (all monitors)
-        if gw < self.px(820) or gh < self.px(560) or not (vx <= gx + gw // 2 <= vx + vw and vy <= gy <= vy + vh - 40):
+        if gw < self.px(560) or gh < self.px(400) or not (vx <= gx + gw // 2 <= vx + vw and vy <= gy <= vy + vh - 40):
             return None
         return geo
 
@@ -713,22 +752,50 @@ class SettingsWindow:
         px = self.px
         footer = ttk.Frame(self.top, padding=(px(20), px(12)))
         footer.pack(fill="x", side="bottom")
-        ttk.Button(footer, text=_t("Abrir arquivo avançado…"), command=self.app.open_settings_file).pack(side="left")
-        ttk.Label(footer, text=_t("Ctrl+S salva · Esc fecha · Ctrl+PgDn troca de página"), style="Muted.TLabel",
-                  font="SunValleyCaptionFont").pack(side="left", padx=px(14))
-        ttk.Button(footer, text=_t("Salvar"), style="Accent.TButton", width=12, command=self.save).pack(side="right")
-        ttk.Button(footer, text=_t("Cancelar"), width=12, command=self.cancel).pack(side="right", padx=(0, px(8)))
-        self.status = ttk.Label(footer, text="", style="Error.TLabel")
-        self.status.pack(side="right", padx=px(12))
+        self.save_button = ttk.Button(footer, text=_t("Salvar"), style="Accent.TButton", width=10, command=self.save)
+        self.save_button.pack(side="right")
+        ttk.Button(footer, text=_t("Cancelar"), width=10, command=self.cancel).pack(side="right", padx=px(8))
+        ttk.Button(footer, text=_t("Avançado…"), command=self.app.open_settings_file).pack(side="left")
+        hint = ttk.Label(footer, text=_t("Ctrl+S salva · Esc fecha · Ctrl+PgDn troca de página"), style="Muted.TLabel",
+                         font="SunValleyCaptionFont")
+        self.status = ttk.Label(footer, text="", style="Error.TLabel", wraplength=px(190))
+        self.status.pack(side="right", padx=px(4))
         self.l_dirty = ttk.Label(footer, text="", style="Accent.TLabel")
         self.l_dirty.pack(side="right", padx=(0, px(4)))
         ttk.Separator(self.top).pack(fill="x", side="bottom")
 
         body = ttk.Frame(self.top)
         body.pack(fill="both", expand=True)
-        self._sidebar(body)
+        self.side = ttk.Frame(body, width=px(220))
+        self.side.pack_propagate(False)
+        self._sidebar(self.side)
+        self.compact_nav = ttk.Frame(body, padding=(px(16), px(8)))
+        self.section = ttk.Combobox(self.compact_nav, state="readonly", width=18,
+                                    values=[_t(label) for _, label, _ in NAV])
+        self.section.pack(side="left", fill="x", expand=True)
+        self.section.bind("<<ComboboxSelected>>", lambda _: self._nav_to(NAV_KEYS[self.section.current()]))
+        for key, label in (("general", "Geral"), ("hotkey", "Atalhos"), ("history", "Histórico")):
+            ttk.Button(self.compact_nav, text=_t(label), width=9, command=lambda k=key: self._nav_to(k)).pack(
+                side="left", padx=(px(6), 0))
         self.content = ttk.Frame(body)
         self.content.pack(side="left", fill="both", expand=True)
+
+        def layout(event):
+            # Measure the rows even when the sidebar is hidden or clipped.
+            needed = self.sidebar_rows.winfo_reqheight()
+            compact = event.width < px(910) or event.height < needed + px(12)
+            if compact and not self.compact_nav.winfo_manager():
+                self.side.pack_forget()
+                self.compact_nav.pack(side="top", fill="x", before=self.content)
+            elif not compact and not self.side.winfo_manager():
+                self.compact_nav.pack_forget()
+                self.side.pack(side="left", fill="y", before=self.content)
+            if event.width >= px(990):
+                hint.pack(side="left", padx=px(14))
+            else:
+                hint.pack_forget()
+
+        body.bind("<Configure>", layout)
 
         self._pending = list(NAV_KEYS)
         self.show(self._initial_page())
@@ -739,9 +806,8 @@ class SettingsWindow:
 
     def _sidebar(self, parent) -> None:
         px, pal = self.px, self.pal
-        side = tk.Frame(parent, bg=pal.bg, width=px(220))
-        side.pack(side="left", fill="y")
-        side.pack_propagate(False)
+        side = self.sidebar_rows = tk.Frame(parent, bg=pal.bg)
+        side.pack(side="left", fill="both", expand=True)
         head = tk.Frame(side, bg=pal.bg)
         head.pack(fill="x", padx=px(18), pady=(px(18), px(14)))
         tk.Label(head, image=self._logo_small, bg=pal.bg).pack(anchor="w")
@@ -777,7 +843,7 @@ class SettingsWindow:
 
         tk.Label(side, text=_t('versão {0}').format(__version__), bg=pal.bg, fg=pal.muted, font="SunValleyCaptionFont",
                  anchor="w").pack(side="bottom", fill="x", padx=px(22), pady=(px(6), px(14)))
-        tk.Frame(parent, bg=pal.border, width=1).pack(side="left", fill="y")
+        tk.Frame(parent, bg=pal.border, width=1).pack(side="right", fill="y", before=side)
 
     def _build_to(self, key: str | None = None) -> None:
         """Build the pages in NAV order until `key` exists (None: all of them)."""
@@ -826,7 +892,13 @@ class SettingsWindow:
         bar.configure(bg=self.pal.accent if selected else bg)
 
     def show(self, key: str) -> None:
+        if self.active_field is not None and key != "hotkey":
+            field = self.active_field
+            field.cancel()
+            field.stop()
+            field.validate()
         self._build_to(key)
+        self.section.current(NAV_KEYS.index(key))
         if self.current:
             self.pages[self.current].outer.pack_forget()
         previous, self.current = self.current, key
@@ -839,9 +911,38 @@ class SettingsWindow:
 
     # --- pages ------------------------------------------------------------------------
 
+    def _jump_to(self, key, name):
+        self._nav_to(key)
+        page = self.pages[key]
+        target = getattr(self, name)
+        if isinstance(target, HotkeyField):
+            target = target.button
+        self.top.update_idletasks()
+        offset = target.winfo_rooty() - page.inner.winfo_rooty() - self.px(78)
+        page.canvas.yview_moveto(max(0, offset) / max(1, page.inner.winfo_height()))
+        target.focus_set()
+
     def _page_general(self) -> None:
         s = self.s
-        p = Page(self, "general", _t("Geral"), _t("Ligue ou desligue o ditado e ajuste como ele aparece e soa."))
+        p = Page(self, "general", _t("Geral"), _t("Em mãos livres, toque uma vez para gravar e outra para parar. Esc cancela."))
+        c = p.card(_t("Acesso rápido"))
+        actions = c.full(lambda parent: ttk.Frame(parent, style="Inner.TFrame"))
+        self.quick = {}
+        for i, (key, title, command) in enumerate((
+            ("handsfree", "Mãos livres", lambda: self._jump_to("hotkey", "f_handsfree")),
+            ("translation", "Traduzir por voz", lambda: self._jump_to("hotkey", "f_translation")),
+            ("rewrite", "Reescrever ditado", lambda: self._jump_to("history", "e_search")),
+            ("styles", "Estilos por aplicativo", lambda: self._nav_to("styles")),
+        )):
+            actions.columnconfigure(i % 2, weight=1, uniform="quick")
+            button = ttk.Button(actions, text=_t(title), width=1, command=command,
+                                style="Accent.TButton" if i == 0 else "TButton")
+            button.grid(row=i // 2, column=i % 2, sticky="ew", padx=3, pady=3)
+            self.quick[key] = button
+        self.shortcut_summary = c.note("")
+        c.divider()
+        c.note(_t("No BiraWorkspace, o estilo acompanha o aplicativo. Se você mudar de conversa no WhatsApp, "
+                  "o BiraFlow evita colar no destino errado."))
         count, words = self.stats.today()
         total = self.stats.read()
         saved = total["saved_minutes"]
@@ -855,7 +956,7 @@ class SettingsWindow:
             box = tk.Frame(metrics, bg=self.pal.bg)
             box.grid(row=0, column=col, sticky="w")
             ttk.Label(box, text=value, style="Metric.TLabel").pack(anchor="w")
-            ttk.Label(box, text=caption, style="CardMuted.TLabel").pack(anchor="w")
+            ttk.Label(box, text=caption, style="CardMuted.TLabel", wraplength=self.px(135)).pack(anchor="w")
         c.row = 1
         # the saved choice, not the live state (a 1-hour pause is not "off")
         self.v_enabled = tk.BooleanVar(value=getattr(self.app, "state", {}).get("enabled", self.app.enabled))
@@ -896,16 +997,14 @@ class SettingsWindow:
         self.howto = {}
         for key, desc in [
             ("hold", _t("Grava enquanto estiver pressionado; ao soltar, transcreve e cola onde está o cursor.")),
-            ("double", _t("Modo mãos livres: grava sem segurar. Um novo toque encerra (parada automática em 5 min).")),
+            ("double", _t("Toque duas vezes no atalho de ditado para gravar sem segurar. Um novo toque encerra.")),
+            ("handsfree", _t("Atalho opcional de mãos livres. Toque uma vez para iniciar e outra para transcrever.")),
             ("command", _t("Modo comando: selecione um texto e diga o que fazer (\"deixe mais formal\", \"traduza\").")),
             ("paste", _t("Cola de novo o último ditado.")),
             ("esc", _t("Cancela a gravação ou a transcrição em andamento.")),
         ]:
-            k = ttk.Label(c.frame, text="", style="CardStrong.TLabel")
-            k.grid(row=c.row, column=0, sticky="nw", padx=(0, self.px(20)), pady=self.px(5))
-            ttk.Label(c.frame, text=desc, style="Card.TLabel", wraplength=self.px(440), justify="left").grid(
-                row=c.row, column=1, sticky="w", pady=self.px(5))
-            c.row += 1
+            k = c.full(lambda f: ttk.Label(f, style="CardStrong.TLabel"))
+            c.note(desc)
             self.howto[key] = k
         self.howto["double"].configure(text=_t("Toque duplo"))
         self.howto["esc"].configure(text=_t("Esc"))
@@ -972,8 +1071,34 @@ class SettingsWindow:
                 return spec
 
         self.howto["hold"].configure(text=_t('Segure {0}').format(shown(self.f_hotkey)))
+        self.howto["handsfree"].configure(text=shown(self.f_handsfree))
+        self.shortcut_summary.configure(text=_t("Mãos livres · {0}     Tradução · {1}").format(
+            shown(self.f_handsfree), shown(self.f_translation)))
         self.howto["command"].configure(text=shown(self.f_command))
         self.howto["paste"].configure(text=shown(self.f_paste))
+        self._check_toggle_keys()
+
+    def _check_toggle_keys(self):
+        # Use the same side-aware comparison as the controller, including subsets.
+        fields = [(self.f_hotkey, "Segurar para falar"), (self.f_command, "Editar por voz"),
+                  (self.f_paste, "Colar de novo"), (self.f_handsfree, "Mãos livres"),
+                  (self.f_translation, "Traduzir por voz")]
+        chords = {}
+        for field, name in fields:
+            spec = field.var.get().strip()
+            if spec and not field.error():
+                chords[field] = (parse_hotkey(spec), name)
+        for field in (self.f_handsfree, self.f_translation):
+            if field is self.active_field or field not in chords:
+                continue
+            hk = chords[field][0]
+            conflict = next((name for other, (key, name) in chords.items() if other is not field and
+                             (hk.is_active(key.vks) or key.is_active(hk.vks))), None)
+            if conflict:
+                field.status.configure(text=_t("Este atalho também aciona {0}. Escolha outra tecla.").format(_t(conflict)),
+                                       style="CardError.TLabel")
+            elif field.status.cget("style") == "CardError.TLabel":
+                field.validate()
 
     def _page_hotkey(self) -> None:
         hk = self.s.hotkey
@@ -982,6 +1107,16 @@ class SettingsWindow:
         self.f_hotkey = HotkeyField(self, c, _t("Segurar para falar"), hk.keys,
                                     _t("Segure para ditar; toque duas vezes para o modo mãos livres."),
                                     warn_conflicts=True)
+        c = p.card(_t("Mãos livres"))
+        self.f_handsfree = HotkeyField(self, c, _t("Iniciar e parar a gravação"), hk.handsfree_keys,
+                                      _t("Escolha uma tecla livre, como F9. Toque para gravar sem segurar e toque "
+                                         "de novo para transcrever e colar. Esc cancela."), optional=True, warn_conflicts=True)
+        c = p.card(_t("Tradução com revisão"))
+        self.f_translation = HotkeyField(self, c, _t("Traduzir por voz"), hk.translation_keys,
+                                         _t("Toque para iniciar e novamente para revisar. Escolha o idioma e gere "
+                                            "a versão. A tradução usa o provedor de Refinamento."), optional=True, warn_conflicts=True)
+        c.full(lambda parent: ttk.Button(parent, text=_t("Configurar IA em Refinamento"),
+                                         command=lambda: self._nav_to("cleanup")), sticky="w")
         c = p.card(_t("Modo comando"))
         self.f_command = HotkeyField(self, c, _t("Editar por voz"), hk.command_keys,
                                      _t("Selecione um texto, segure e fale a instrução. Sem seleção, escreve o "
@@ -989,8 +1124,8 @@ class SettingsWindow:
         c = p.card(_t("Colar último ditado"))
         self.f_paste = HotkeyField(self, c, _t("Colar de novo"), hk.paste_last_keys,
                                    _t("Insere novamente o último texto ditado onde está o cursor."), optional=True)
-        for f in (self.f_hotkey, self.f_command, self.f_paste):
-            f.var.trace_add("write", lambda *_: self._update_howto())
+        for f in (self.f_hotkey, self.f_handsfree, self.f_translation, self.f_command, self.f_paste):
+            f.var.trace_add("write", lambda *_, field=f: (field.validate(), self._update_howto()))
         self._update_howto()
 
         c = p.card(_t("Tempos"))
@@ -1043,7 +1178,7 @@ class SettingsWindow:
                  "Um detector local, no seu PC, procura só a frase. Nada é gravado ou enviado até ele ouvi-la."))
         self.v_wake_phrase = tk.StringVar(value=w.phrase)
         c.field(_t("Frase"), lambda f: ttk.Entry(f, textvariable=self.v_wake_phrase, width=28))
-        self.l_wake_phrase = c._help("")
+        self.l_wake_phrase = c.note("")
         self.v_wake_phrase.trace_add("write", lambda *_: self._wake_phrase_hint())
         self._wake_phrase_hint()
         self.v_wake_silence = tk.StringVar(value=f"{w.end_silence:g}")
@@ -1283,10 +1418,8 @@ class SettingsWindow:
                           else _t("sem chave (página Chaves de API)"))
             else:
                 status = ""
-            ttk.Label(c.frame, text=_t(desc) + (f"  ·  {status}" if status else ""), style="CardMuted.TLabel",
-                      wraplength=self.px(460), justify="left").grid(row=c.row, column=1, sticky="w",
-                                                                   pady=(self.px(6), 0))
             c.row += 1
+            c.note(_t(desc) + (f"  ·  {status}" if status else ""))
 
         c = p.card(_t("Idioma e modelo local"))
         self.c_language = Choice(c.frame, LANGUAGES, t.language, width=40)
@@ -1525,20 +1658,22 @@ class SettingsWindow:
             ttk.Label(f, text=_t("Quando ouvir"), style="CardMuted.TLabel").grid(row=0, column=0, sticky="w")
             ttk.Label(f, text=_t("Escrever"), style="CardMuted.TLabel").grid(row=0, column=2, sticky="w")
             heard = ttk.Entry(f, textvariable=self.v_heard, width=22)
-            heard.grid(row=1, column=0)
+            f.columnconfigure((0, 2), weight=1, uniform="entry")
+            heard.grid(row=1, column=0, sticky="ew")
             tk.Label(f, text=_t("→"), bg=self.pal.bg, fg=self.pal.muted, font="SunValleyBodyFont").grid(
                 row=1, column=1, padx=self.px(8))
             e = ttk.Entry(f, textvariable=self.v_write, width=22)
-            e.grid(row=1, column=2)
+            e.grid(row=1, column=2, sticky="ew")
             for entry in (heard, e):
                 entry.bind("<Return>", lambda _: self._rep_add())
-            ttk.Button(f, text=_t("Adicionar"), style="Accent.TButton", command=self._rep_add).grid(
-                row=1, column=3, padx=(self.px(10), 0))
-            self.b_rep_remove = ttk.Button(f, text=_t("Remover"), command=self._rep_remove)
-            self.b_rep_remove.grid(row=1, column=4, padx=(self.px(6), 0))
+            actions = ttk.Frame(f, style="Inner.TFrame")
+            actions.grid(row=2, column=0, columnspan=3, sticky="w", pady=(self.px(8), 0))
+            ttk.Button(actions, text=_t("Adicionar"), style="Accent.TButton", command=self._rep_add).pack(side="left")
+            self.b_rep_remove = ttk.Button(actions, text=_t("Remover"), command=self._rep_remove)
+            self.b_rep_remove.pack(side="left", padx=(self.px(6), 0))
             return f
 
-        c.full(form, sticky="w")
+        c.full(form)
         self.tree_rep = self._tree(c.frame, [("heard", "Quando ouvir", 220), ("write", _t("Escrever"), 300)], height=7)
         c.full(lambda _: self.tree_rep.frame)
         self.tree_rep.bind("<<TreeviewSelect>>", lambda _: self._rep_select())
@@ -1942,9 +2077,8 @@ class SettingsWindow:
         ]:
             ttk.Radiobutton(c.frame, text=name, value=code, variable=self.v_method,
                             style="Card.TRadiobutton").grid(row=c.row, column=0, sticky="w", pady=(self.px(6), 0))
-            ttk.Label(c.frame, text=desc, style="CardMuted.TLabel", wraplength=self.px(460)).grid(
-                row=c.row, column=1, sticky="w", pady=(self.px(6), 0))
             c.row += 1
+            c.note(_t(desc))
         c.divider()
         self.v_paste_keys = tk.StringVar(value=o.paste_keys)
         c.field(_t("Teclas de colar"), lambda f: ttk.Combobox(
@@ -2005,23 +2139,24 @@ class SettingsWindow:
         h = self.s.history
         p = Page(self, "history", _t("Histórico"),
                  _t("Seus ditados recentes, guardados só neste computador. As ações desta página valem na hora."))
-        c = p.card()
-        self.c_keep = Choice(c.frame, KEEP_CHOICES, h.keep, width=34)
-        c.field(_t("Guardar ditados"), lambda _: self.c_keep.widget, _t("A mudança vale ao salvar as configurações."))
-        self.l_stats = c.note(self.stats.summary())
-
-        c = p.card(_t("Ditados"))
+        c = p.card(_t("Selecione um ditado para reescrever, traduzir ou copiar"))
         self.v_search = tk.StringVar()
 
         def search(parent):
-            e = self.e_search = ttk.Entry(parent, textvariable=self.v_search, width=40)
+            row = ttk.Frame(parent, style="Inner.TFrame")
+            self.clear_search = ttk.Button(row, text=_t("Limpar busca"), command=self._clear_search)
+            self.clear_search.pack(side="right", padx=(self.px(8), 0))
+            e = self.e_search = ttk.Entry(row, textvariable=self.v_search, width=12)
+            e.pack(side="left", expand=True, fill="x")
+            e.bind("<Return>", self._first_result)
+            e.bind("<Down>", self._first_result)
             self.v_search.trace_add("write", lambda *_: self._history_refresh())
-            return e
+            return row
 
         c.field(_t("Buscar"), search, sticky="ew")
+        self.hist_count = c.note("")
         self.tree_hist = self._tree(c.frame, [("when", "Quando", 105), ("app", _t("App"), 125), ("text", "Texto", 380)],
-                                    height=9)
-        c.full(lambda _: self.tree_hist.frame)
+                                    height=6)
         self.tree_hist.bind("<<TreeviewSelect>>", lambda _: self._history_select())
         self.tree_hist.bind("<Double-1>", lambda _: self._history_fix())
         self.tree_hist.bind("<Delete>", lambda _: self._history_delete())
@@ -2029,32 +2164,52 @@ class SettingsWindow:
         def buttons(parent):
             f = ttk.Frame(parent, style="Inner.TFrame")
             self.b_hist = []
-            for text, cmd, style in (("Copiar", self._history_copy, "TButton"),
-                                     ("Corrigir…", self._history_fix, "Accent.TButton"),
-                                     ("Excluir", self._history_delete, "TButton"),
-                                     ("Exportar…", self._history_export, "TButton"),
-                                     ("Limpar histórico", self._history_clear, "TButton")):
-                b = ttk.Button(f, text=text, command=cmd, style=style)
-                b.pack(side="left", padx=(0, self.px(8)))
-                if text in ("Copiar", "Corrigir…", "Excluir"):   # these act on the selected dictation
-                    self.b_hist.append(b)
+            for i, (text, cmd) in enumerate((("Reescrever…", self._history_rewrite), ("Copiar", self._history_copy),
+                                              ("Corrigir…", self._history_fix), ("Excluir", self._history_delete))):
+                b = ttk.Button(f, text=_t(text), command=cmd, style="TButton" if i else "Accent.TButton", width=1)
+                f.columnconfigure(i, weight=3 if i else 5, uniform="history")
+                b.grid(row=0, column=i, sticky="ew", padx=2)
+                self.b_hist.append(b)
             return f
 
-        c.full(buttons, sticky="w")
-        self.l_hist_detail = c.note(_t("Selecione um ditado para ver o texto final e a transcrição bruta. "
-                                    "Duplo clique corrige."))
+        c.full(buttons)
+        c.full(lambda _: self.tree_hist.frame)
+        self.tree_hist.bind("<Return>", lambda _: self._history_rewrite())
+        self.l_hist_detail = c.note("")
         self.t_hist_detail = c.full(lambda f: self._text(f, "", 4))
         self.t_hist_detail.configure(state="disabled", fg=self.pal.muted)
         self._hist_items: dict[str, dict] = {}
+        c = p.card(_t("Armazenamento"))
+        self.c_keep = Choice(c.frame, KEEP_CHOICES, h.keep, width=34)
+        c.field(_t("Guardar ditados"), lambda _: self.c_keep.widget, _t("A mudança vale ao salvar as configurações."))
+        self.l_stats = c.note(self.stats.summary())
+        tools = c.full(lambda parent: ttk.Frame(parent, style="Inner.TFrame"))
+        ttk.Button(tools, text=_t("Exportar…"), command=self._history_export).pack(side="left")
+        ttk.Button(tools, text=_t("Limpar histórico"), command=self._history_clear).pack(side="left", padx=self.px(8))
+
+    def _first_result(self, _event=None):
+        rows = self.tree_hist.get_children()
+        if rows:
+            self.tree_hist.selection_set(rows[0])
+            self.tree_hist.focus(rows[0])
+            self.tree_hist.see(rows[0])
+            self.tree_hist.focus_set()
+        return "break"
+
+    def _clear_search(self):
+        self.v_search.set("")
+        self.e_search.focus_set()
 
     def _history_refresh(self) -> None:
         if not hasattr(self, "tree_hist"):
             return
         self._selection_buttons(getattr(self, "b_hist", []), False)   # the list is rebuilt: no selection
         query = self.v_search.get().strip().lower()
+        self.clear_search.configure(state="normal" if self.v_search.get() else "disabled")
         self._hist_items = {}
         rows = []
-        for e in self.history.entries():
+        entries = self.history.entries()
+        for e in entries:
             app = app_label(e.get("app", ""))
             if query and not any(query in v.lower() for v in (e.get("text", ""), e.get("raw", ""), app,
                                                               e.get("app", ""))):
@@ -2062,10 +2217,15 @@ class SettingsWindow:
             when = datetime.fromtimestamp(e.get("ts", 0)).strftime("%d/%m %H:%M")
             if e.get("mode") == "command":
                 app = f"{app} · comando"
+            elif e.get("mode") == "translate":
+                app = f"{app} · tradução"
             rows.append((e["id"], (when, app, e.get("text", "").replace("\n", " ⏎ ")[:140])))
             self._hist_items[e["id"]] = e
-        self._rows(self.tree_hist, rows, "Nada encontrado." if query else
-                   "Nenhum ditado guardado ainda.\nSegure o atalho e fale: seus ditados aparecem aqui.")
+        self.hist_count.configure(text=_t("Exibindo {0} de {1} ditados").format(len(rows), len(entries)))
+        empty = (_t("Histórico desativado. Para guardar novos ditados,\naltere Armazenamento abaixo e salve.")
+                 if self.history.keep == "never" else _t("Seus próximos ditados aparecerão aqui."))
+        self._rows(self.tree_hist, rows, _t("Nada encontrado. Tente outra busca.") if query else empty)
+        self._history_select()
         self.l_stats.configure(text=self.stats.summary())
 
     def _history_selected(self) -> dict | None:
@@ -2079,12 +2239,14 @@ class SettingsWindow:
     def _history_select(self) -> None:
         e = self._history_selected()
         self._selection_buttons(getattr(self, "b_hist", []), e is not None)
+        self.l_hist_detail.configure(text=_t("Enter reescreve · Duplo clique corrige") if e else
+                                     _t("Selecione um ditado para ver a transcrição."), style="CardMuted.TLabel")
+        self.t_hist_detail.configure(state="normal")
+        self.t_hist_detail.delete("1.0", "end")
         if e:
             label = "Instrução falada" if e.get("mode") == "command" else "Transcrição bruta"
-            self.t_hist_detail.configure(state="normal")
-            self.t_hist_detail.delete("1.0", "end")
             self.t_hist_detail.insert("1.0", f"{e.get('text', '')}\n\n{label}: {e.get('raw', '')}")
-            self.t_hist_detail.configure(state="disabled")
+        self.t_hist_detail.configure(state="disabled")
 
     def _history_export(self) -> None:
         path = filedialog.asksaveasfilename(parent=self.top, title=_t("Exportar histórico"), defaultextension=".txt",
@@ -2114,12 +2276,18 @@ class SettingsWindow:
         e = self._history_selected()
         if e:
             from . import inserter
-            inserter.set_text(e.get("text", ""))
+            try:
+                inserter.set_text(e.get("text", ""))
+            except inserter.ClipboardError:
+                self.l_hist_detail.configure(text=_t("A área de transferência está ocupada. Tente copiar novamente."),
+                                             style="CardError.TLabel")
+                return
             self.l_hist_detail.configure(text=_t("Copiado para a área de transferência ✓"), style="CardOk.TLabel")
 
     def _history_delete(self) -> None:
         e = self._history_selected()
-        if e:
+        if e and messagebox.askyesno(_t("Excluir ditado"), _t("Excluir o ditado selecionado do histórico?"),
+                                     parent=self.top, default="no"):
             self.history.delete(e["id"])
             self._history_refresh()
 
@@ -2127,6 +2295,12 @@ class SettingsWindow:
         if messagebox.askyesno(_t("Bira Flow"), _t("Apagar todo o histórico de ditados?"), parent=self.top):
             self.history.clear()
             self._history_refresh()
+
+    def _history_rewrite(self) -> None:
+        from .review import open_review
+        item = self._history_selected()
+        if item:
+            open_review(self.top, self.app.paths, self.app.controller.settings, item["text"])
 
     def _history_fix(self) -> None:
         e = self._history_selected()
@@ -2199,7 +2373,7 @@ class SettingsWindow:
                 hint += " " + _t("Já definida fora deste arquivo (variável de ambiente ou .env do projeto).")
             c.field(_t(name), make, sticky="ew")
             self.l_key_status = getattr(self, "l_key_status", {})
-            self.l_key_status[key] = c._help(hint)
+            self.l_key_status[key] = c.note(hint)
             self.l_key_status[key].hint = hint
             var.trace_add("write", lambda *_: self._provider_changed())
         self.v_show_keys = tk.BooleanVar(value=False)
@@ -2353,6 +2527,8 @@ class SettingsWindow:
         self._build_to()   # saved or closed before the last pages were built
         s = copy.deepcopy(self.s)
         for field, label in ((self.f_hotkey, "Atalho de ditado"), (self.f_command, "Atalho do modo comando"),
+                             (self.f_handsfree, _t("Atalho de mãos livres")),
+                             (self.f_translation, _t("Traduzir por voz")),
                              (self.f_paste, "Atalho de colar último")):
             error = field.error()
             if error:
@@ -2362,14 +2538,14 @@ class SettingsWindow:
             raise ValueError("hotkey", "O atalho de ditado não pode ficar vazio.")
         s.hotkey.command_keys = self.f_command.var.get().strip()
         s.hotkey.paste_last_keys = self.f_paste.var.get().strip()
-        from .controller import extra_hotkey_problem
+        s.hotkey.handsfree_keys = self.f_handsfree.var.get().strip()
+        s.hotkey.translation_keys = self.f_translation.var.get().strip()
+        from .controller import Controller
 
-        main = parse_hotkey(s.hotkey.keys)
-        for name, spec in (("command", s.hotkey.command_keys), ("paste_last", s.hotkey.paste_last_keys)):
-            if spec:
-                problem = extra_hotkey_problem(name, parse_hotkey(spec), main)
-                if problem:
-                    raise ValueError("hotkey", problem)
+        errors = []
+        Controller._parse_extras(s, errors)
+        if errors:
+            raise ValueError("hotkey", errors[0])
         s.hotkey.tap_max_ms = self._number(self.v_tap, int, 100, 600, "Duração de um toque", "hotkey")
         s.hotkey.double_tap_ms = self._number(self.v_double, int, 200, 1000, "Intervalo do toque duplo", "hotkey")
         s.hotkey.suppress_keys = self.v_suppress.get()
@@ -2455,6 +2631,8 @@ class SettingsWindow:
         return s
 
     def save(self) -> None:
+        if self.active_field is not None:
+            return
         try:
             settings = self.collect()
         except ValueError as e:

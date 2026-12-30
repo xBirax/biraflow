@@ -573,6 +573,6 @@ class Cleaner:
                                "(Configurações → Refinamento → Modelo)")
         _check_ok(r)
         choice = r.json()["choices"][0]
-        if choice.get("finish_reason") == "length":
+        if choice.get("finish_reason", "stop") not in ("stop", "end_turn"):
             raise CleanupError("resposta truncada (limite de tokens)")   # never paste half a text
         return choice["message"]["content"] or ""

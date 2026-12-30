@@ -67,6 +67,8 @@ def test_render_roundtrip_keeps_comments_and_values(tmp_path):
     assert render_settings(Settings()) == DEFAULT_SETTINGS_TOML
     s = Settings()
     s.hotkey.keys = "rctrl"
+    s.hotkey.handsfree_keys = "ctrl+f9"
+    s.hotkey.translation_keys = "f10"
     s.recording.silence_threshold = 0.0005
     s.transcription.vocabulary = ['Kubernetes', 'Ubiratan "Bira"', "ção"]
     s.cleanup.extra_instructions = "Use português do Brasil.\nSem emojis.\x7f"   # TOML forbids a raw DEL

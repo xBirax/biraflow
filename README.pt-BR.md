@@ -2,6 +2,25 @@
 
 # Bira Flow para Windows
 
+## Versão 1.5.1
+
+No Histórico, pesquise e pressione Enter para selecionar o primeiro resultado. Outro Enter
+abre a revisão. Ao mudar de idioma ou formato, a janela preserva o rascunho de cada opção
+até ser fechada. Use Ctrl+Enter para gerar uma versão.
+
+Em **Configurações → Geral**, use **Acesso rápido** para escolher as teclas de mãos livres
+e tradução, reescrever um ditado ou ajustar estilos. Em janelas baixas ou estreitas,
+o seletor no topo dá acesso às mesmas seções da barra lateral.
+
+- Em **Configurações → Atalhos → Tradução com revisão**, grave uma combinação livre e salve.
+  Toque para falar, toque de novo, selecione o idioma e clique em **Gerar versão**.
+  Revise, edite e copie. O programa não envia mensagens nesse modo.
+- Em **Histórico**, selecione um ditado e clique em **Reescrever…**. O original permanece intacto.
+  As duas funções usam o provedor configurado em **Refinamento** e exigem um modelo disponível.
+- Com o BiraWorkspace 0.2.0-local.11 para Windows, foque o campo antes de falar.
+  Se o destino não puder ser confirmado, use a bandeja para copiar o último ditado.
+  A integração consulta somente um identificador temporário, categoria e idioma da conversa.
+
 Ditado por voz em qualquer aplicativo do Windows 11, no estilo do Wispr Flow. Segure uma
 tecla, fale e solte: o texto é transcrito, limpo e colado onde está o cursor.
 
@@ -11,6 +30,10 @@ tecla, fale e solte: o texto é transcrito, limpo e colado onde está o cursor.
 > a página **Sobre** mostra o espaço das pastas antigas e oferece apagá-las.
 
 - **Segurar para falar**: grava enquanto o atalho está pressionado, transcreve e cola ao soltar.
+- **Mãos livres com um toque**. Em Configurações → Atalhos → Mãos livres, clique em
+  **Gravar**, pressione uma tecla livre (por exemplo, F9) ou uma combinação e salve.
+  Toque uma vez para começar e outra para transcrever e colar. Esc cancela.
+  O atalho vem desativado e é independente do toque duplo. Evite letras usadas na digitação.
 - **Toque duplo = mãos livres**: grava sem segurar nada; um novo toque encerra. Para sozinho
   em 30 minutos (ajustável até 1 hora), para uma sessão esquecida não gravar a tarde inteira.
   Ditados longos são transcritos em partes de 10 min, cortadas numa pausa.

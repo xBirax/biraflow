@@ -124,6 +124,49 @@ def test_the_language_picker_reopens_the_window_in_the_new_language(ui):
     i18n.set_language("pt-BR")     # the other tests expect the source language
 
 
+def test_handsfree_shortcut_is_optional_and_validated(ui):
+    from biraflow.hotkey import ChordCapture
+
+    w, app, *_ = ui
+    assert w.collect().hotkey.handsfree_keys == ""
+    for spec in ("ctrl+win", "lalt", "shift+alt+z", "ctrl+win+f9", "esc"):
+        w.f_handsfree.var.set(spec)
+        with pytest.raises(ValueError, match="hotkey"):
+            w.collect()
+    capture = ChordCapture()
+    app.start_capture = lambda: capture
+    w.f_handsfree.start()
+    capture.feed(0x78, True)
+    capture.feed(0x78, False)
+    w.f_handsfree._poll()
+    assert w.howto["handsfree"].cget("text") == "F9"
+    assert w.collect().hotkey.handsfree_keys == "f9"
+    w.f_handsfree.var.set("")
+    assert w.collect().hotkey.handsfree_keys == ""
+    w.f_handsfree.var.set("ctrl+f9")
+    w.save()
+    assert app.applied[0][0].hotkey.handsfree_keys == "ctrl+f9"
+
+
+def test_translation_shortcut_and_history_review(ui, monkeypatch):
+    from biraflow import review
+    w, app, *_ = ui
+    w.f_translation.var.set("f9")
+    w.f_handsfree.var.set("f9")
+    with pytest.raises(ValueError, match="hotkey"):
+        w.collect()
+    w.f_translation.var.set("ctrl+f10")
+    assert w.collect().hotkey.translation_keys == "ctrl+f10"
+    h = app.controller.history
+    item = h.add(raw="orig", text="Mensagem original", app="test", mode="hold", seconds=1)
+    calls = []
+    monkeypatch.setattr(review, "open_review", lambda *args: calls.append(args[-1]))
+    w._history_refresh()
+    w.tree_hist.selection_set(item["id"])
+    w._history_rewrite()
+    assert calls == ["Mensagem original"] and h.entries() == [item]
+
+
 def test_hotkey_shows_keycaps(ui):
     w, *_ = ui
     caps = [c.cget("text") for c in w.f_hotkey.keycap.winfo_children()]
@@ -330,6 +373,58 @@ def test_alt_hotkey_shows_a_conflict_warning(ui, monkeypatch):
     assert "Alt+Tab" not in w.f_hotkey.status.cget("text")
 
 
+def test_quick_keys_warn_and_clear_without_saving(ui):
+    w, *_ = ui
+    w.f_handsfree.var.set("f9")
+    w.f_translation.var.set("ctrl+f9")
+    assert "Mãos livres" in w.f_translation.status.cget("text")
+    assert "Traduzir por voz" in w.f_handsfree.status.cget("text")
+    w.f_translation.clear_button.invoke()
+    assert w.f_translation.clear_button.instate(["disabled"])
+    assert w.f_handsfree.status.cget("style") == "CardMuted.TLabel"
+
+
+def test_capture_ends_on_page_change(ui):
+    from biraflow.hotkey import ChordCapture
+    w, app, *_ = ui
+    w.show("hotkey")
+    app.start_capture = ChordCapture
+    w.f_translation.start()
+    assert w.save_button.instate(["disabled"])
+    w.save()
+    assert not app.applied
+    w.show("history")
+    assert w.f_translation.capture is None and w.active_field is None
+    assert not w.save_button.instate(["disabled"])
+
+
+def test_history_clears_stale_text_and_recovers_from_copy_error(ui, monkeypatch):
+    from biraflow import inserter
+    from tkinter import messagebox
+    w, app, *_ = ui
+    app.controller.history.add(raw="fala", text="Texto de teste", app="app.exe", mode="hold", seconds=2)
+    w.show("history")
+    w._first_result()
+    w._history_select()
+    assert "Texto de teste" in w.t_hist_detail.get("1.0", "end")
+    def busy(*args):
+        raise inserter.ClipboardError("busy")
+    monkeypatch.setattr(inserter, "set_text", busy)
+    w._history_copy()
+    assert "ocupada" in w.l_hist_detail.cget("text")
+    w.v_search.set("ausente")
+    assert not w.t_hist_detail.get("1.0", "end-1c")
+    assert "0 de 1" in w.hist_count.cget("text")
+    w.clear_search.invoke()
+    w._first_result()
+    monkeypatch.setattr(messagebox, "askyesno", lambda *args, **kw: False)
+    w._history_delete()
+    assert w.history.entries()
+    monkeypatch.setattr(messagebox, "askyesno", lambda *args, **kw: True)
+    w._history_delete()
+    assert not w.history.entries()
+
+
 def test_history_search_by_app_and_export(ui, tmp_path, monkeypatch):
     from tkinter import filedialog
 
@@ -391,6 +486,43 @@ def test_app_label():
     assert app_label("adr-workspace.exe") == "Adr Workspace"
     assert app_label("msedge.exe") == "Edge"
     assert app_label("") == "—"
+
+
+def test_responsive_quick_actions(ui_shown):
+    w, *_ = ui_shown
+
+    def visible(widget):
+        assert widget.winfo_ismapped()
+        x, y = widget.winfo_rootx() - w.top.winfo_rootx(), widget.winfo_rooty() - w.top.winfo_rooty()
+        assert 0 <= x <= w.top.winfo_width() - widget.winfo_width()
+        assert 0 <= y <= w.top.winfo_height() - widget.winfo_height()
+
+    for width, height in [(560, 400), (800, 520), (1020, 760), (1280, 860), (620, 460)]:
+        w.top.geometry(f"{w.px(width)}x{w.px(height)}+0+0")
+        w._nav_to("general")
+        w.top.update()
+        visible(w.save_button)
+        if width < 900:
+            visible(w.section)
+        for button in w.quick.values():
+            visible(button)
+        for key, name in [("translation", "f_translation"), ("handsfree", "f_handsfree"),
+                          ("rewrite", "e_search"), ("styles", None)]:
+            w.quick[key].invoke()
+            w.top.update()
+            if key == "rewrite":
+                assert w.current == "history"
+                visible(w.e_search)
+                for action in w.b_hist:
+                    visible(action)
+            elif name:
+                assert w.current == "hotkey"
+                visible(getattr(w, name).button)
+                assert w.active_field is None
+            else:
+                assert w.current == "styles"
+            w._nav_to("general")
+            w.top.update()
 
 
 def test_keyboard_moves_between_pages_and_buttons_need_a_selection(ui):

@@ -72,7 +72,14 @@ def _put(fmt: int, data: bytes) -> bool:
 _DWORD_ZERO = (0).to_bytes(4, "little")
 
 
-def set_text(text: str, keep_in_history: bool = True) -> int:
+def review_marker(text: str, language: str) -> bytes:
+    import hashlib
+
+    canonical = text.replace("\r\n", "\n").strip().encode("utf-8")
+    return (language + ":" + hashlib.sha256(canonical).hexdigest()).encode("ascii")
+
+
+def set_text(text: str, keep_in_history: bool = True, *, reviewed_language: str = "") -> int:
     """Put text on the clipboard; returns the clipboard sequence number afterwards.
 
     Dictation is never synced to the Windows cloud clipboard. When it is only on the
@@ -85,6 +92,8 @@ def set_text(text: str, keep_in_history: bool = True) -> int:
         if not _put(win32.CF_UNICODETEXT, data):
             raise ClipboardError("Não foi possível escrever na área de transferência.")
         _put(_fmt("CanUploadToCloudClipboard"), _DWORD_ZERO)
+        if reviewed_language in ("en", "es"):
+            _put(_fmt("BiraFlow.Reviewed.v1"), review_marker(text, reviewed_language))
         if not keep_in_history:
             _put(_fmt("CanIncludeInClipboardHistory"), _DWORD_ZERO)
             _put(_fmt("ExcludeClipboardContentFromMonitorProcessing"), b"\0")
@@ -157,7 +166,7 @@ def send_chord(spec: str) -> None:
     win32.send_inputs(downs + ups)
 
 
-def type_text(text: str, chunk: int = 48) -> None:
+def type_text(text: str, chunk: int = 48, *, check: Callable[[], None] | None = None) -> None:
     inputs: list[win32.INPUT] = []
     for ch in text.replace("\r\n", "\n"):
         if ch == "\n":
@@ -171,6 +180,8 @@ def type_text(text: str, chunk: int = 48) -> None:
             inputs.append(win32.key_input(0, code, win32.KEYEVENTF_UNICODE))
             inputs.append(win32.key_input(0, code, win32.KEYEVENTF_UNICODE | win32.KEYEVENTF_KEYUP))
     for i in range(0, len(inputs), chunk * 2):
+        if check:
+            check()
         win32.send_inputs(inputs[i:i + chunk * 2])
         time.sleep(0.005)
 
@@ -209,18 +220,22 @@ def insert(text: str, cfg: OutputCfg, check: Callable[[], None],
         raise NotPasted("App aberto como administrador: o Windows bloqueia a colagem automática. "
                         "O texto está na área de transferência (Ctrl+V).")
     if cfg.method == "type":
-        type_text(text)
+        type_text(text, check=check)
         return None
 
     saved = snapshot() if cfg.restore_clipboard else None
     seq = set_text(text, keep_in_history=not cfg.restore_clipboard)
     try:
+        time.sleep(0.02)
         check()
+        if target and win32.foreground_root() != target:
+            raise NotPasted("A janela mudou. Use Colar último ditado no campo certo.")
+        if not wait_for_modifiers_released(timeout=0):
+            raise NotPasted("Teclas pressionadas. Use Colar último ditado no campo certo.")
     except BaseException:
         if saved is not None:
             restore(saved)
         raise
-    time.sleep(0.02)
     send_chord(cfg.paste_keys)
     if saved is None:
         return None

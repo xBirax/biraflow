@@ -10,6 +10,14 @@ release: the text is transcribed, cleaned up and pasted wherever your cursor is.
 > Chinese, Japanese, Korean) — see [Languages](#languages).
 
 - **Push to talk**: records while the shortcut is held; on release it transcribes and pastes.
+- **Review and translate**. Set a dedicated shortcut under Shortcuts, press once to record and again
+  to review. Select a target language and generate a version using the configured cleanup model.
+  History also offers non-destructive rewrites. Copy only after checking the result.
+- **Workspace integration**. With BiraWorkspace 0.2.0-local.9 on Windows, focus the destination
+  editor before dictation. Automatic insertion is withheld if the destination cannot be confirmed.
+- **One-tap hands-free recording**. In Settings → Shortcuts → Hands-free, record an unused key
+  (such as F9) or a combination and save. Press once to start and again to transcribe and paste.
+  Esc cancels. This dedicated shortcut is optional and disabled by default.
 - **Double tap = hands-free**: records without holding anything; another tap stops it. It stops
   by itself after 30 minutes of silence (up to 1 hour).
 - **Meetings**: records your microphone and what the PC plays (Teams, Zoom, Meet…), with no bot

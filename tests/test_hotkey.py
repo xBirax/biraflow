@@ -5,6 +5,27 @@ from biraflow.hotkey import VK_ESCAPE, ChordTracker, HotkeyError, parse_hotkey
 LCTRL, RCTRL, LWIN, CAPS, SPACE, C = 0xA2, 0xA3, 0x5B, 0x14, 0x20, 0x43
 
 
+def test_handsfree_shortcut_ignores_other_chords_and_key_repeat():
+    events = []
+    t = ChordTracker(parse_hotkey("ctrl+win"), lambda k, _: events.append(k),
+                     extras={"handsfree": parse_hotkey("f9")})
+    f9 = 0x78
+    t.handle(LCTRL, True)
+    assert not t.handle(f9, True)
+    t.handle(LCTRL, False)
+    t.handle(f9, False)
+    assert "handsfree" not in events
+    events.clear()
+    assert t.handle(f9, True)
+    assert t.handle(f9, True)
+    assert t.handle(f9, False)
+    assert events == ["handsfree"]
+    t.set_enabled(False)
+    assert not t.handle(f9, True)
+    assert not t.handle(f9, False)
+    assert events == ["handsfree"]
+
+
 def test_parse_names():
     hk = parse_hotkey("Ctrl + Win")
     assert hk.parts == (frozenset({0xA2, 0xA3}), frozenset({0x5B, 0x5C}))

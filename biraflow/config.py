@@ -145,6 +145,8 @@ class HotkeyCfg:
     suppress_keys: bool = True
     command_keys: str = "ctrl+win+alt"
     paste_last_keys: str = "shift+alt+z"
+    handsfree_keys: str = ""
+    translation_keys: str = ""
     ignore_apps: list = field(default_factory=list)
 
 
@@ -297,6 +299,11 @@ DEFAULT_SETTINGS_TOML = """\
 # Exemplos: "ctrl+win", "rctrl", "ralt", "f9", "capslock", "ctrl+alt+space", "vkE9"
 # A tecla Fn não chega ao Windows na maioria dos teclados (veja o README).
 keys = "ctrl+win"
+# Mãos livres com um toque. Pressione para iniciar e de novo para transcrever.
+# Exemplo: "f9". Vazio desativa apenas o atalho dedicado.
+handsfree_keys = ""
+# Tradução com revisão. Um toque grava e o próximo abre a revisão. Vazio desativa.
+translation_keys = ""
 # Apertar e soltar mais rápido que isto (ms) é um "toque", não um "segurar".
 tap_max_ms = 250
 # Tempo máximo (ms) entre os dois toques do toque duplo.

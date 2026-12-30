@@ -98,6 +98,9 @@ class UiBridge:
     def preview(self, text):
         self._pill("preview", text)
 
+    def review(self, text, translation):
+        self._call(lambda: self.open_translation(text, translation))
+
     def hide(self):
         # always forwarded: a pill shown before "show_pill" was turned off must still go away
         if self.pill is not None:
@@ -150,6 +153,9 @@ class App:
             pass
         self.ui = UiBridge(self.root, settings.ui.show_pill)
         self.controller = Controller(paths, settings, self.ui, enabled=self.state.get("enabled", True))
+        from .review import open_review
+        self.ui.open_translation = lambda text, lang: open_review(
+            self.root, paths, self.controller.settings, text, voice=True, translation=lang)
         self.ui.pill = Pill(self.root, lambda: self.controller.recorder.level, settings.ui.position,
                             settings.ui.pill_size, signal=lambda: self.controller.recorder.peak)
         self.tray = self.ui.tray = Tray(self)

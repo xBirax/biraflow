@@ -1,3 +1,4 @@
+import json
 import time
 
 import numpy as np
@@ -27,6 +28,7 @@ def test_history_retention(tmp_path):
         h.add(raw=f"r{i}", text=f"texto {i}", app="x.exe", mode="hold", seconds=1)
     items = h.entries()
     assert [e["text"] for e in items] == ["texto 4", "texto 3", "texto 2"]
+    assert json.loads(h.path.read_text(encoding="utf-8")) == items
     h.update(items[0]["id"], text="corrigido")
     assert h.entries()[0]["text"] == "corrigido"
     h.delete(items[1]["id"])
@@ -36,6 +38,9 @@ def test_history_retention(tmp_path):
     old = h.entries()[0]
     h.update(old["id"], ts=time.time() - 90000)
     assert all(e["id"] != old["id"] for e in h.entries())
+    h.max_items = 1
+    h.add(raw="new", text="novo", app="", mode="hold", seconds=1)
+    assert [e["text"] for e in json.loads(h.path.read_text(encoding="utf-8"))] == ["novo"]
 
     h.keep = "never"
     h.prune()
